@@ -687,7 +687,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let d = [123: CGVector(dx: -step, dy: 0), 124: CGVector(dx: step, dy: 0),
                      125: CGVector(dx: 0, dy: step), 126: CGVector(dx: 0, dy: -step)][event.keyCode]!
             let before = model.selectedShapes
-            model.nudgeSelection(by: d)
+            model.nudgeSelection(by: d, within: renderer.canvasLimit(imageSize: imageRect.size), bounds: cachedBounds)
             invalidate(before.map { Optional($0.id) }, extra: before)
             changed()
         default:

@@ -52,7 +52,7 @@ Klipp asks for two permissions, each once:
 | B | Hide: pixelate or solid fill (switch in the toolbar) |
 | I | Eyedropper: pick a colour from the screenshot; it becomes the current colour and its HEX goes to the clipboard |
 | C | Crop mode: drag a frame, adjust it by its handles or move it; Enter, Esc or another tool applies it and shows only the cropped part. C again to adjust; a click without dragging removes it |
-| Arrow keys | Move the selected shapes by 1 point, with Shift by 10 |
+| Arrow keys | Move the selected shapes by 1 point, with Shift by 10; a run of presses is one undo step and shapes stop at the canvas limit |
 | Delete | Delete the selected shapes |
 | Cmd+D | Duplicate the selected shapes, or the last shape drawn |
 | Cmd+C, Cmd+V | Copy, paste shapes |

@@ -194,6 +194,48 @@ struct AnnotationTests {
         #expect(model.shapes.count == 3 && Set(model.shapes.map(\.id)).count == 3)
     }
 
+    private func rectModel(_ r: CGRect) -> (EditorModel, Annotation) {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(r), color: red, size: .small)
+        model.commit { $0.append(a) }
+        model.selection = [a.id]
+        return (model, a)
+    }
+
+    @Test func nudgesAreClampedToTheCanvasLimit() {
+        let limit = renderer.canvasLimit(imageSize: CGSize(width: 200, height: 120))
+        var (model, _) = rectModel(CGRect(x: limit.minX + 3, y: 10, width: 10, height: 10))
+        model.nudgeSelection(by: CGVector(dx: -10, dy: 0), within: limit, bounds: renderer.bounds)
+        let bounds = renderer.bounds(model.selectedShapes[0])
+        #expect(abs(bounds.minX - limit.minX) < 0.001)
+        let before = model.shapes
+        model.nudgeSelection(by: CGVector(dx: -1, dy: 0), within: limit, bounds: renderer.bounds)
+        #expect(model.shapes == before)
+        model.nudgeSelection(by: CGVector(dx: 5, dy: 0), within: limit, bounds: renderer.bounds)
+        #expect(model.selectedShapes[0] != before[0])
+    }
+
+    @Test func aRunOfNudgesIsOneUndoStep() {
+        var (model, a) = rectModel(CGRect(x: 0, y: 0, width: 10, height: 10))
+        for _ in 0..<3 { model.nudgeSelection(by: CGVector(dx: 1, dy: 0)) }
+        #expect(model.selectedShapes[0].kind == .rectangle(CGRect(x: 3, y: 0, width: 10, height: 10)))
+        model.undo()
+        #expect(model.shapes == [a])
+        model.redo()
+        model.update(a.id) { $0.size = .large }
+        model.nudgeSelection(by: CGVector(dx: 1, dy: 0))
+        model.undo()
+        #expect(model.selectedShapes[0].kind == .rectangle(CGRect(x: 3, y: 0, width: 10, height: 10)))
+    }
+
+    @Test func duplicateOffsetsAndGivesCopiesNewIds() {
+        var (model, a) = rectModel(CGRect(x: 0, y: 0, width: 10, height: 10))
+        model.duplicateSelection(offset: CGVector(dx: 10, dy: 10))
+        #expect(model.shapes.count == 2 && model.shapes[0] == a)
+        #expect(model.selection == [model.shapes[1].id] && model.shapes[1].id != a.id)
+        #expect(model.shapes[1].kind == .rectangle(CGRect(x: 10, y: 10, width: 10, height: 10)))
+    }
+
     @Test func documentKeepsCrop() throws {
         let doc = AnnotationDocument(scale: 2, shapes: [], crop: CGRect(x: 1, y: 2, width: 3, height: 4))
         #expect(try AnnotationDocument.decode(doc.encoded(), fallbackScale: 1).crop == doc.crop)

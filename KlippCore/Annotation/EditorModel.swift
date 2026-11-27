@@ -18,6 +18,9 @@ public struct EditorModel: Sendable {
     private var redoStack: [State] = []
     /// State at the start of a live change, so the whole drag undoes as one step.
     private var liveStart: State?
+    /// The state the last nudge produced and its selection: the next nudge joins its undo step.
+    private var nudgeResult: State?
+    private var nudgeIDs: Set<UUID> = []
 
     public init(shapes: [Annotation] = [], crop: CGRect? = nil) { state = State(shapes: shapes, crop: crop) }
 
@@ -144,10 +147,31 @@ public struct EditorModel: Sendable {
         selection = Set(fresh.map(\.id))
     }
 
-    /// Moves the selected shapes (arrow keys), one undo step per call.
-    public mutating func nudgeSelection(by d: CGVector) {
+    /// Moves the selected shapes (arrow keys). With `limit` and `bounds` the move is cut short so the
+    /// selection stays inside `limit`. A run of nudges of the same selection is one undo step.
+    public mutating func nudgeSelection(by d: CGVector, within limit: CGRect? = nil, bounds: ((Annotation) -> CGRect)? = nil) {
+        guard d.dx.isFinite, d.dy.isFinite else { return }
         let ids = selection
-        commit { shapes in for i in shapes.indices where ids.contains(shapes[i].id) { shapes[i] = shapes[i].moved(by: d) } }
+        var d = d
+        if let limit, let bounds {
+            let box = selectedShapes.map(bounds).reduce(CGRect.null) { $0.union($1) }
+            if !box.isNull {
+                d.dx = Self.clamp(d.dx, lo: limit.minX - box.minX, hi: limit.maxX - box.maxX)
+                d.dy = Self.clamp(d.dy, lo: limit.minY - box.minY, hi: limit.maxY - box.maxY)
+            }
+        }
+        guard d != .zero else { return }
+        let merge = nudgeResult == state && nudgeIDs == ids && !undoStack.isEmpty
+        var next = state
+        for i in next.shapes.indices where ids.contains(next.shapes[i].id) { next.shapes[i] = next.shapes[i].moved(by: d) }
+        if merge { endLive(); state = next } else { commit { $0 = next.shapes } }
+        nudgeResult = state
+        nudgeIDs = ids
+    }
+
+    /// Only the outward part of a move is cut: a selection already past the limit may still move back in.
+    private static func clamp(_ v: CGFloat, lo: CGFloat, hi: CGFloat) -> CGFloat {
+        v < 0 ? max(v, min(lo, 0)) : min(v, max(hi, 0))
     }
 
     /// Shapes whose area touches `rect` (marquee selection).

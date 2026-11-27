@@ -210,8 +210,7 @@ struct StabilityEditorModelTests {
         m.nudgeSelection(by: CGVector(dx: CGFloat.infinity, dy: CGFloat.nan))
         _ = m.shape(at: CGPoint(x: CGFloat.nan, y: CGFloat.infinity), renderer: r)
         _ = m.shapes(in: CGRect(x: CGFloat.nan, y: 0, width: 1, height: 1), renderer: r)
-        m.undo()
-        #expect(m.shapes.first?.kind == .arrow(from: .zero, to: CGPoint(x: 10, y: 10)))
+        #expect(m.shapes.first?.kind == .arrow(from: .zero, to: CGPoint(x: 10, y: 10)), "a non-finite nudge is ignored")
     }
 
     @Test func hugeNumbersOfShapesStayFast() {
