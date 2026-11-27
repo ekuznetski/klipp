@@ -15,6 +15,8 @@ targets:
     type: application
     platform: macOS
     sources: [Klipp]
+    dependencies:
+      - target: KlippCore
     info:
       path: Klipp/Info.plist
       properties:
@@ -29,3 +31,27 @@ targets:
       configs:
         Release:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+  KlippCore:
+    type: framework
+    platform: macOS
+    sources: [KlippCore]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ekuznetski.klipp.core
+        GENERATE_INFOPLIST_FILE: YES
+  KlippTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [KlippTests]
+    dependencies:
+      - target: KlippCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Klipp:
+    build:
+      targets:
+        Klipp: all
+    test:
+      targets: [KlippTests]

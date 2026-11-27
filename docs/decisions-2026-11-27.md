@@ -64,3 +64,8 @@ Source: prd.md. Each item: question, then the settled answer.
 - Capso checks for updates daily by default (Sparkle); no telemetry, no nag.
 - Capso lacks: magnifier and arrow-key nudge during selection, pixel ruler, standalone color picker, erase. Has: frozen screen, OCR, scrolling capture, pin, editable objects (editor window and on-overlay mode).
 - Owner's main complaint: cannot find how to reopen the last edited image. Capso: History window (Option+Shift+9) -> Edit, or menu "Reopen Last Closed Screenshot" (in memory only). Reopening from history loads the flattened image: annotations are no longer editable.
+
+## Pen choice (bench, 2026-11-27)
+- Owner's ranking: 1) exponential smoothing + curve (default), 2) perfect-freehand with speed-based width, 3) perfect-freehand even width. Strength ~30%.
+- Editor toolbar, when the pen is selected: switch between the three, plus a strength slider defaulting to 30%.
+- Switching changes only new strokes; every stroke keeps its own style and strength.
