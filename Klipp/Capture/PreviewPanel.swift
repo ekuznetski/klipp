@@ -9,7 +9,6 @@ final class PreviewPanel: NSPanel {
 
     private let preview = PreviewView()
     private var hideTimer: Timer?
-    private static let maxSize = CGSize(width: 240, height: 160)
     private static let visibleSeconds: TimeInterval = 5
 
     private init() {
@@ -30,11 +29,9 @@ final class PreviewPanel: NSPanel {
     }
 
     /// `fileURL` provides the file for dragging; it may be filled in later, once saving finishes.
-    func show(image: CGImage, scale: CGFloat, near point: CGPoint, onOpen: @escaping () -> Void,
+    func show(image: CGImage, scale _: CGFloat, near point: CGPoint, onOpen: @escaping () -> Void,
               fileURL: @escaping () -> URL?) {
-        let pointSize = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        let fit = min(1, Self.maxSize.width / pointSize.width, Self.maxSize.height / pointSize.height)
-        let size = CGSize(width: max(48, (pointSize.width * fit).rounded()), height: max(32, (pointSize.height * fit).rounded()))
+        let size = PreviewHover.cardSize
         Log.preview.info("show \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public)")
         preview.configure(image: image, onOpen: { [weak self] in self?.dismiss(); onOpen() }, fileURL: fileURL)
 
@@ -136,7 +133,7 @@ private final class PreviewView: NSView, NSDraggingSource {
         layer?.masksToBounds = true
         layer?.borderWidth = 1
         layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
-        imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.contentsGravity = .resize
         imageLayer.minificationFilter = .trilinear
         layer?.addSublayer(imageLayer)
 
@@ -183,6 +180,8 @@ private final class PreviewView: NSView, NSDraggingSource {
         self.onOpen = onOpen
         self.fileURL = fileURL
         imageLayer.contents = image
+        imageLayer.contentsRect = PreviewHover.fillCrop(imageSize: CGSize(width: image.width, height: image.height),
+                                                        cardSize: PreviewHover.cardSize)
     }
 
     func clear() {
@@ -263,7 +262,10 @@ private final class PreviewView: NSView, NSDraggingSource {
         mouseDownPoint = nil
         guard let url = fileURL?() else { return }
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-        item.setDraggingFrame(bounds, contents: NSImage(cgImage: image, size: bounds.size))
+        let crop = PreviewHover.fillCrop(imageSize: CGSize(width: image.width, height: image.height), cardSize: bounds.size)
+        let shown = image.cropping(to: CGRect(x: crop.minX * CGFloat(image.width), y: crop.minY * CGFloat(image.height),
+                                              width: crop.width * CGFloat(image.width), height: crop.height * CGFloat(image.height)).integral) ?? image
+        item.setDraggingFrame(bounds, contents: NSImage(cgImage: shown, size: bounds.size))
         beginDraggingSession(with: [item], event: event, source: self)
     }
 

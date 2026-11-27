@@ -21,4 +21,18 @@ struct PreviewHoverTests {
         #expect(grown.minX < -size.width / 2 && grown.minY < -size.height / 2 && grown.maxX > size.width / 2 && grown.maxY > size.height / 2)
         #expect(abs(grown.midX) < 0.001 && abs(grown.midY) < 0.001)
     }
+
+    @Test func cardSizeIsFixedSixteenByTen() {
+        #expect(PreviewHover.cardSize == CGSize(width: 240, height: 150))
+    }
+
+    @Test func fillCropsTheLongSideAroundTheCentre() {
+        let card = PreviewHover.cardSize
+        let wide = PreviewHover.fillCrop(imageSize: CGSize(width: 1000, height: 250), cardSize: card)
+        #expect(wide.minY == 0 && wide.height == 1 && abs(wide.width - 0.4) < 1e-9 && abs(wide.midX - 0.5) < 1e-9)
+        let tall = PreviewHover.fillCrop(imageSize: CGSize(width: 200, height: 800), cardSize: card)
+        #expect(tall.minX == 0 && tall.width == 1 && abs(tall.height - 0.15625) < 1e-9 && abs(tall.midY - 0.5) < 1e-9)
+        let same = PreviewHover.fillCrop(imageSize: CGSize(width: 480, height: 300), cardSize: card)
+        #expect(same == CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
 }
