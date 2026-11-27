@@ -10,6 +10,8 @@ final class CaptureController {
     /// Incremented per capture so frames from a cancelled capture never reach a newer one.
     private var session = 0
     private var askingPermission = false
+    /// The app that was active when the capture started; it gets the focus back afterwards.
+    private var previousApp: NSRunningApplication?
 
     init() {
         BackgroundCursor.enable()
@@ -22,8 +24,13 @@ final class CaptureController {
         // Switching apps (Cmd+Tab) takes the keyboard away from the overlay, so Esc would no longer
         // reach it: end the capture instead of leaving the screen dimmed.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-                                                          object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.isCapturing == true { self?.close() } }
+                                                          object: nil, queue: .main) { [weak self] note in
+            // Klipp itself becomes active for the capture; only another app ends it.
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated {
+                guard pid != ProcessInfo.processInfo.processIdentifier else { return }
+                if self?.isCapturing == true { self?.close() }
+            }
         }
     }
 
@@ -58,6 +65,14 @@ final class CaptureController {
         if let window = active.flatMap({ overlays[$0] }) ?? overlays.values.first {
             window.makeKey()
             window.makeFirstResponder(window.overlay)
+        }
+        // The active app may set the cursor anywhere, so while another app is active it puts its
+        // arrow back over the crosshair (on the modifier key releases after the hotkey, for one).
+        // Klipp takes the focus for the capture; the frozen frame hides the change.
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApp = front
+            AppActivation.bringToFront()
         }
         // With the editor open Klipp is active, and AppKit keeps applying the editor's cursor rects
         // (the arrow) over the overlay; switch them off for the capture.
@@ -107,6 +122,13 @@ final class CaptureController {
         overlays.removeAll()
         pendingFinish = nil
         for w in NSApp.windows { w.enableCursorRects() }
+        // Hand the focus back, unless the capture opened the editor (deliver runs right after close).
+        if let app = previousApp {
+            previousApp = nil
+            DispatchQueue.main.async {
+                if !EditorWindowController.shared.isOpen { app.activate() }
+            }
+        }
     }
 
     private static func report(_ error: Error) {

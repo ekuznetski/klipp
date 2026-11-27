@@ -10,6 +10,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     static let shared = EditorWindowController()
 
     private var window: NSWindow?
+    var isOpen: Bool { window?.isVisible == true }
     private var canvas: CanvasView?
     private var scrollView: NSScrollView?
     private var toolbar: EditorToolbar?
