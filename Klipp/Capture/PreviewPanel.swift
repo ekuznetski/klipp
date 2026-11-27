@@ -131,33 +131,37 @@ private final class PreviewView: NSView, NSDraggingSource {
     override init(frame: CGRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.6).cgColor
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.minificationFilter = .trilinear
         layer?.addSublayer(imageLayer)
 
-        hoverLayer.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        hoverLayer.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
         hoverLayer.opacity = 0
         editLabel.string = "Edit"
         editLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         editLabel.fontSize = 13
         editLabel.foregroundColor = NSColor.white.cgColor
         editLabel.alignmentMode = .center
-        editPill.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
-        editPill.cornerRadius = 11
+        editPill.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        editPill.borderColor = NSColor.white.withAlphaComponent(0.3).cgColor
+        editPill.borderWidth = 0.5
+        editPill.cornerRadius = 13
         editPill.addSublayer(editLabel)
         hoverLayer.addSublayer(editPill)
         layer?.addSublayer(hoverLayer)
 
+        // White cross on a half-dark disc: lighter than a solid white button.
         closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
-            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+                .applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.5)])))
         closeButton.imagePosition = .imageOnly
         closeButton.imageScaling = .scaleProportionallyDown
         closeButton.isBordered = false
-        closeButton.contentTintColor = .white
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
         closeButton.isHidden = true
@@ -167,8 +171,8 @@ private final class PreviewView: NSView, NSDraggingSource {
             // Square, with the same gap above and to the right, so the cross sits centred in its corner.
             closeButton.widthAnchor.constraint(equalToConstant: 20),
             closeButton.heightAnchor.constraint(equalToConstant: 20),
-            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
         ])
     }
 
@@ -195,12 +199,12 @@ private final class PreviewView: NSView, NSDraggingSource {
         CATransaction.setDisableActions(true)
         imageLayer.frame = bounds
         hoverLayer.frame = bounds
-        let size = CGSize(width: 56, height: 22)
+        let size = CGSize(width: 64, height: 26)
         editPill.frame = CGRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
                                 width: size.width, height: size.height)
-        // CATextLayer draws its line from the top of its frame: a 17 pt frame 2 pt below the pill's
+        // CATextLayer draws its line from the top of its frame: a 17 pt frame 4 pt below the pill's
         // top centres one 13 pt line.
-        editLabel.frame = CGRect(x: 0, y: 3, width: size.width, height: 17)
+        editLabel.frame = CGRect(x: 0, y: 5, width: size.width, height: 17)
         editLabel.contentsScale = window?.backingScaleFactor ?? 2
         CATransaction.commit()
     }
