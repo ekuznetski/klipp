@@ -1,0 +1,147 @@
+import AppKit
+import KlippCore
+
+/// What happens to a finished capture: clipboard, preview at the cursor, history folder.
+///
+/// Order matters for speed: encoding starts first, the clipboard gets a promise of the PNG at once
+/// (an app that pastes immediately waits only for the encode itself), then the preview appears from
+/// the in-memory image. Disk writes follow in the background.
+@MainActor
+final class CaptureOutput {
+    static let shared = CaptureOutput()
+
+    /// The latest capture, also when autosave is off (then it exists only here, until saved by hand).
+    private(set) var latest: (image: CGImage, scale: CGFloat, record: CaptureRecord?)?
+    private var job: PNGJob?
+    private var generation = 0
+    private var reportedFolders: Set<URL> = []
+
+    private init() { TemporaryExport.removeAll() }
+
+    func deliver(_ image: CGImage, scale: CGFloat) {
+        generation += 1
+        let gen = generation
+        let job = PNGJob(image: image, scale: scale)
+        self.job = job
+        latest = (image, scale, nil)
+        TemporaryExport.removeAll()
+
+        let item = NSPasteboardItem()
+        item.setDataProvider(job, forTypes: [.png, .tiff])
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([item])
+
+        PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation, onOpen: {},
+                                 fileURL: { [weak self] in self?.dragURL() })
+
+        let store = CaptureSettings.autosave ? CaptureStore(folder: CaptureSettings.folder) : nil
+        let date = Date()
+        // A plain queue, not a task: waiting for the encode blocks this thread, which must not be one of
+        // Swift concurrency's cooperative threads.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let (own, png) = job.wait()
+            let result: Result<CaptureRecord, Error>? = store.map { s in Result { try s.save(png: png, date: date) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let output = CaptureOutput.shared
+                guard output.generation == gen else { return }
+                // The crop shared the whole display frame's memory; keep only its own pixels.
+                output.latest?.image = own
+                switch result {
+                case .success(let record): output.latest?.record = record
+                case .failure(let error): if let store { output.reportSaveFailure(error, folder: store.folder) }
+                case nil: break
+                }
+            } }
+        }
+    }
+
+    /// A file for dragging the preview: the saved PNG, or a temporary copy of the encoded one.
+    private func dragURL() -> URL? {
+        if let url = latest?.record?.pngURL { return url }
+        guard let job else { return nil }
+        return TemporaryExport.write(job.wait().png)
+    }
+
+    /// One alert per folder per run, so an unwritable folder does not stack an alert per capture.
+    private func reportSaveFailure(_ error: Error, folder: URL) {
+        guard reportedFolders.insert(folder).inserted else { return }
+        let alert = NSAlert()
+        alert.messageText = "Klipp could not save the screenshot"
+        alert.informativeText = "\(folder.path)\n\(error.localizedDescription)\n\nThe screenshot is still on the clipboard."
+        NSApp.activate()
+        alert.runModal()
+    }
+}
+
+/// Encodes one capture off the main thread, once. Also the clipboard's data provider: an app that
+/// pastes before the encode finishes waits for it; TIFF is made only if an app asks for it.
+final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+    private let condition = NSCondition()
+    private var result: (own: CGImage, png: Data)?
+    private let scale: CGFloat
+
+    init(image: CGImage, scale: CGFloat) {
+        self.scale = scale
+        super.init()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let own = Self.copy(image) ?? image
+            let png = Self.bitmap(own, scale: scale).representation(using: .png, properties: [:]) ?? Data()
+            condition.lock()
+            result = (own, png)
+            condition.broadcast()
+            condition.unlock()
+        }
+    }
+
+    func wait() -> (own: CGImage, png: Data) {
+        condition.lock()
+        defer { condition.unlock() }
+        while result == nil { condition.wait() }
+        return result!
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        let (own, png) = wait()
+        switch type {
+        case .png: item.setData(png, forType: .png)
+        case .tiff: if let tiff = Self.bitmap(own, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        default: break
+        }
+    }
+
+    /// The point size in the bitmap keeps Retina captures at their on-screen size where honoured.
+    private static func bitmap(_ image: CGImage, scale: CGFloat) -> NSBitmapImageRep {
+        let rep = NSBitmapImageRep(cgImage: image)
+        rep.size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        return rep
+    }
+
+    /// Redraws a crop into its own buffer so it stops referencing the full display frame.
+    private static func copy(_ image: CGImage) -> CGImage? {
+        guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage()
+    }
+}
+
+/// Files written for dragging when there is no saved PNG. Each export gets its own folder, so names
+/// never collide; all of them are removed at launch and when the next capture arrives.
+enum TemporaryExport {
+    private static let root = FileManager.default.temporaryDirectory.appendingPathComponent("Klipp", isDirectory: true)
+
+    static func write(_ png: Data) -> URL? {
+        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = dir.appendingPathComponent("\(CaptureStore.name(for: Date()) { _ in false }).png")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try png.write(to: url)
+            return url
+        } catch { return nil }
+    }
+
+    static func removeAll() { try? FileManager.default.removeItem(at: root) }
+}

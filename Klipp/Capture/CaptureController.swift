@@ -94,9 +94,7 @@ final class CaptureController {
         let scale = CGFloat(image.width) / window.overlay.bounds.width
         close()
         guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
-        // The overlay is already gone; PNG encoding of a large crop takes tens of milliseconds and
-        // must not keep the screen frozen.
-        Task.detached(priority: .userInitiated) { Clipboard.copy(cropped, scale: scale) }
+        CaptureOutput.shared.deliver(cropped, scale: scale)
     }
 
     private func close() {
@@ -127,21 +125,6 @@ final class CaptureController {
                   rect.width > 40, rect.height > 40 else { return nil }
             return rect
         }
-    }
-}
-
-enum Clipboard {
-    /// Puts the image on the clipboard as PNG and TIFF; the point size keeps Retina images at their
-    /// on-screen size when pasted into apps that honour it.
-    static func copy(_ image: CGImage, scale: CGFloat) {
-        let rep = NSBitmapImageRep(cgImage: image)
-        rep.size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        guard let png = rep.representation(using: .png, properties: [:]) else { return }
-        let item = NSPasteboardItem()
-        item.setData(png, forType: .png)
-        if let tiff = rep.tiffRepresentation { item.setData(tiff, forType: .tiff) }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([item])
     }
 }
 

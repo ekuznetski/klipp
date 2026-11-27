@@ -1,11 +1,6 @@
 import AppKit
 import KlippCore
 
-enum CaptureSettings {
-    static let dimKey = "dimWhileSelecting"
-    static var dimWhileSelecting: Bool { UserDefaults.standard.object(forKey: dimKey) as? Bool ?? true }
-}
-
 /// Borderless panel covering one screen. Non-activating so it takes keys (Esc) without bringing
 /// Klipp to the front and without a focus change animation.
 final class CaptureOverlayWindow: NSPanel {
