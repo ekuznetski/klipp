@@ -258,8 +258,21 @@ public struct AnnotationRenderer: Sendable {
             guard !image.contains(b) else { continue }
             canvas = canvas.union(b.insetBy(dx: -canvasMargin, dy: -canvasMargin))
         }
-        return canvas.integral
+        return canvas.intersection(canvasLimit(imageSize: imageSize)).integral
     }
+
+    /// The largest the canvas may grow: by the image's own size on each side, at least 1000 points
+    /// so a small screenshot has room for a caption, and never past `maxCanvasSide` pixels in all.
+    /// Shapes beyond it stay whole and editable; only the finished image is cut there.
+    public func canvasLimit(imageSize: CGSize) -> CGRect {
+        let minExtra = 1000 * scale
+        let dx = min(max(imageSize.width, minExtra), max(0, (Self.maxCanvasSide - imageSize.width) / 2))
+        let dy = min(max(imageSize.height, minExtra), max(0, (Self.maxCanvasSide - imageSize.height) / 2))
+        return CGRect(origin: .zero, size: imageSize).insetBy(dx: -dx, dy: -dy)
+    }
+
+    /// 8000 x 8000 pixels is about 256 MB per bitmap while the image is flattened.
+    public static let maxCanvasSide: CGFloat = 8000
 
     /// The most common colour of the original's outermost pixels (its background, not an average
     /// tinted by text or lines touching the edge), in the original's own colour space so the

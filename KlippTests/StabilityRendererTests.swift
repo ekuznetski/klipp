@@ -50,16 +50,26 @@ struct StabilityRendererTests {
         }
     }
 
-    @Test func canvasForFarShapesIsFiniteAndContainsThem() {
+    @Test func canvasForFarShapesIsFiniteAndStopsAtTheLimit() {
         let far = [ann(.rectangle(CGRect(x: 1e6, y: -1e6, width: 10, height: 10))), ann(.arrow(from: CGPoint(x: -1e6, y: -1e6), to: CGPoint(x: 1e6, y: 1e6))),
                    ann(.marker(points: [CGPoint(x: 1e6, y: 1e6)])), ann(.counter(center: CGPoint(x: -1e6, y: 5), number: 1)),
                    ann(.text(origin: CGPoint(x: 1e6, y: 1e6), string: "far"))]
         for s in far {
             let c = r1.canvasRect(imageSize: CGSize(width: 100, height: 100), shapes: [s], bounds: r1.bounds)
-            #expect(c.allFinite && c.contains(r1.bounds(s)))
+            #expect(c.allFinite && r1.canvasLimit(imageSize: CGSize(width: 100, height: 100)).contains(c))
         }
         let all = r1.canvasRect(imageSize: CGSize(width: 100, height: 100), shapes: far, bounds: r1.bounds)
-        #expect(all.allFinite)
+        #expect(all.allFinite && all == r1.canvasLimit(imageSize: CGSize(width: 100, height: 100)))
+    }
+
+    @Test func canvasLimitGivesSmallImagesRoomAndCapsLargeOnes() {
+        // A small image may grow by 1000 points (2000 px at scale 2) on each side.
+        #expect(r2.canvasLimit(imageSize: CGSize(width: 400, height: 300)) == CGRect(x: -2000, y: -2000, width: 4400, height: 4300))
+        // A mid-size image grows by its own size, within 8000 px in all.
+        #expect(r2.canvasLimit(imageSize: CGSize(width: 2268, height: 1479)) == CGRect(x: -2268, y: -2000, width: 6804, height: 5479))
+        // A full-screen capture has little room left; one wider than 8000 px has none.
+        #expect(r2.canvasLimit(imageSize: CGSize(width: 5120, height: 2880)).width == 8000)
+        #expect(r2.canvasLimit(imageSize: CGSize(width: 10240, height: 2880)) == CGRect(x: 0, y: -2560, width: 10240, height: 8000))
     }
 
     @Test func pixelateNeverEnlargesTheCanvas() {

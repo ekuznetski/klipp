@@ -68,7 +68,9 @@ Klipp asks for two permissions, each once:
 
 A shape can be started anywhere in the window: one that reaches past the screenshot (an arrow with a
 caption beside the image, say) enlarges the image, filled with the colour of the screenshot's edge, and
-the image shrinks back when the shape is moved in or deleted. Finished images have rounded corners.
+the image shrinks back when the shape is moved in or deleted. It grows by at most the screenshot's own
+size on each side (at least 1000 points, at most 8000 pixels in all); a shape past that stays whole in the
+editor and is cut at the edge of the finished image. Finished images have rounded corners.
 
 The clipboard follows the editor: opening a screenshot puts it on the clipboard and every edit
 replaces it once you pause. These automatic updates are marked so clipboard history apps do not
