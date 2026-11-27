@@ -228,7 +228,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let toolbar = EditorToolbar()
         let history = HistorySidebar()
         history.onSelect = { [weak self] record in self?.open(record, keepFocus: true) }
-        history.onDelete = { [weak self] records in records.forEach { self?.trash($0) } }
+        history.onDelete = { [weak self] records in self?.trash(records) }
         history.onCopy = { [weak self] records in self?.copy(records) }
         history.onStitch = { [weak self] records, direction in self?.stitch(records, direction) }
         history.onCompare = { before, after in
@@ -663,23 +663,31 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         }
     }
 
-    private func trash(_ deleted: CaptureRecord) {
+    private func trash(_ deleted: [CaptureRecord]) {
+        let names = Set(deleted.map(\.name))
         // Deleted while its decode is still running: cancel that open, or it would land after the
         // delete and the next edit would restore the trashed capture.
-        let wasPending = deleted.name == pendingName
-        if wasPending { openGeneration += 1; pendingName = nil }
-        // Only when nothing else is about to open does the deleted open capture hand over to a neighbour.
-        let wasOpen = deleted.name == record?.name && pendingName == nil
-        if deleted.name == record?.name { saveWork?.cancel(); record = nil }
-        CaptureOutput.shared.forget(deleted)
+        if let pendingName, names.contains(pendingName) { openGeneration += 1; self.pendingName = nil }
+        // The open capture hands over to the adjacent visible row, unless another open is under way.
+        var next: CaptureRecord?
+        if let open = record, names.contains(open.name) {
+            if pendingName == nil { next = history?.replacement(for: open, removing: names) }
+            saveWork?.cancel()
+            record = nil
+        }
+        deleted.forEach { CaptureOutput.shared.forget($0) }
+        let reopen = next
         saveQueue.async {
             let fm = FileManager.default
-            try? fm.trashItem(at: deleted.pngURL, resultingItemURL: nil)
-            try? fm.trashItem(at: deleted.originalURL.deletingLastPathComponent(), resultingItemURL: nil)
+            for record in deleted {
+                try? fm.trashItem(at: record.pngURL, resultingItemURL: nil)
+                try? fm.trashItem(at: record.originalURL.deletingLastPathComponent(), resultingItemURL: nil)
+            }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 editor.history?.reload()
-                if wasOpen, let next = editor.store.list().first { editor.open(next) }
+                // The navigator keeps the keyboard, so Delete can go on down the list.
+                if let reopen { editor.open(reopen, keepFocus: true) }
             } }
         }
     }

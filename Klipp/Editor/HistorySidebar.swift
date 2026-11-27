@@ -109,6 +109,13 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         return list.indices.contains(i + step) ? list[i + step] : nil
     }
 
+    /// The visible screenshot to show once `removed` are deleted while `current` is open.
+    func replacement(for current: CaptureRecord, removing removed: Set<String>) -> CaptureRecord? {
+        let list = records
+        guard let name = HistoryNeighbor.replacement(for: current.name, in: list.map(\.name), removing: removed) else { return nil }
+        return list.first { $0.name == name }
+    }
+
     private func row(of name: String) -> Int? {
         rows.firstIndex { if case .capture(let r) = $0 { r.name == name } else { false } }
     }
