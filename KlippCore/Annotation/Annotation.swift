@@ -60,6 +60,9 @@ public enum Tool: String, Codable, CaseIterable, Sendable {
     case select, arrow, pen, marker, rectangle, text, counter, pixelate, spotlight, eyedropper, crop
 }
 
+/// How an arrow looks: a filled head (classic), drawn by hand with a pen (ink), or a chevron (open).
+public enum ArrowStyle: String, Codable, CaseIterable, Sendable { case classic, ink, open }
+
 /// What the hide tool (B) draws.
 public enum RedactMode: String, Codable, CaseIterable, Sendable { case pixelate, solid }
 
@@ -90,6 +93,8 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public var tail: CGPoint?
     /// Where the tail leaves the background, relative to the text's origin; nil for its centre.
     public var tailBase: CGPoint?
+    /// Arrows only; nil is the classic style, so older documents read unchanged.
+    public var arrowStyle: ArrowStyle?
 
     public init(id: UUID = UUID(), kind: Kind, color: RGBA, size: SizeLevel) {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)

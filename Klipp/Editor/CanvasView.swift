@@ -40,6 +40,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var color: RGBA = RGBA.palette[0]
     var size: SizeLevel = .medium
     var penStyle: PenStyle = .smooth
+    var arrowStyle: ArrowStyle = .classic
     var penStrength: Double = PenStyle.defaultStrength
     var redactMode: RedactMode = .pixelate
 
@@ -427,7 +428,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .marker: kind = .marker(points: [p])
         case .spotlight: kind = .spotlight(CGRect(origin: p, size: .zero))
         }
-        let a = Annotation(kind: kind, color: color, size: size)
+        var a = Annotation(kind: kind, color: color, size: size)
+        if case .arrow = kind { a.arrowStyle = arrowStyle }
         model.preview { $0.append(a) }
         drag = .creating(a.id, start: p)
         if tool == .pen || tool == .marker { penStraight = false; restartHoldTimer(at: p) }
@@ -627,14 +629,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func selectionChanged() { onSelectionChange?(model.selected) }
 
     /// Toolbar colour/size: the selected shapes change too.
-    func apply(color: RGBA? = nil, size: SizeLevel? = nil) {
+    func apply(color: RGBA? = nil, size: SizeLevel? = nil, arrowStyle: ArrowStyle? = nil) {
         if let color { self.color = color }
         if let size { self.size = size }
+        if let arrowStyle { self.arrowStyle = arrowStyle }
         guard !model.selection.isEmpty else { return }
         let before = model.selectedShapes
         model.updateSelection { a in
             if let color { a.color = color }
             if let size { a.size = size }
+            if let arrowStyle, case .arrow = a.kind { a.arrowStyle = arrowStyle }
         }
         invalidate(before.map { Optional($0.id) }, extra: before)
         changed()

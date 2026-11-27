@@ -47,6 +47,89 @@ public struct AnnotationRenderer: Sendable {
     }
 
     /// Width of a highlighter stroke.
+    /// A line with a chevron head, stroked.
+    func openArrowPath(from: CGPoint, to: CGPoint, width: CGFloat) -> CGPath {
+        let length = hypot(to.x - from.x, to.y - from.y)
+        let headLength = min(max(14 * scale, width * 5), max(4 * scale, length * 0.45))
+        let angle = atan2(to.y - from.y, to.x - from.x)
+        let spread: CGFloat = .pi / 5
+        let path = CGMutablePath()
+        path.move(to: from)
+        path.addLine(to: to)
+        path.move(to: CGPoint(x: to.x - headLength * cos(angle - spread), y: to.y - headLength * sin(angle - spread)))
+        path.addLine(to: to)
+        path.addLine(to: CGPoint(x: to.x - headLength * cos(angle + spread), y: to.y - headLength * sin(angle + spread)))
+        return path
+    }
+
+    /// The ink arrow's centre line: slightly bowed, as a hand pulls a pen. The bow is a fixed share
+    /// of the length, so redrawing never changes it.
+    func inkShaft(from: CGPoint, to: CGPoint) -> [CGPoint] {
+        Self.bowed(from, to, bow: 0.05, count: 32)
+    }
+
+    /// The ink arrow as filled outlines: a shaft that starts thin and swells like a pen stroke, and
+    /// two straight barbs that leave the tip at full width and taper to a point.
+    func inkArrowParts(from: CGPoint, to: CGPoint, width: CGFloat) -> [CGPath] {
+        let shaft = inkShaft(from: from, to: to)
+        let full = width * 0.7  // half-width at its widest; ink reads heavier than a plain line
+        let length = hypot(to.x - from.x, to.y - from.y)
+        guard length > 1 else { return [CGPath(ellipseIn: CGRect(x: to.x - full, y: to.y - full, width: 2 * full, height: 2 * full), transform: nil)] }
+        // Thin at the start, full width after the first fifth, and full at the tip where the barbs join.
+        let body = Self.taperedOutline(shaft) { t in full * (0.3 + 0.7 * min(1, t * 5)) }
+        let end = shaft[shaft.count - 1], before = shaft[shaft.count - 3]
+        let angle = atan2(end.y - before.y, end.x - before.x)
+        let headLength = min(max(18 * scale, width * 6), max(5 * scale, length * 0.45))
+        var parts = [body]
+        // Slightly different angles and lengths, as a hand draws them; the barbs bow a little outward.
+        for (spread, scaleLength, bow) in [(CGFloat.pi / 5.5, CGFloat(1), CGFloat(-0.05)), (-CGFloat.pi / 5, CGFloat(0.92), CGFloat(0.05))] {
+            let tip = CGPoint(x: end.x - headLength * scaleLength * cos(angle - spread),
+                              y: end.y - headLength * scaleLength * sin(angle - spread))
+            parts.append(Self.taperedOutline(Self.bowed(end, tip, bow: bow, count: 12)) { t in full * (1 - 0.88 * t) })
+        }
+        // The joint: a round blob at the tip so shaft and barbs meet without a notch.
+        parts.append(CGPath(ellipseIn: CGRect(x: end.x - full, y: end.y - full, width: 2 * full, height: 2 * full), transform: nil))
+        return parts
+    }
+
+    /// Points along a quadratic curve from `a` to `b` bulging sideways by `bow` of the length.
+    static func bowed(_ a: CGPoint, _ b: CGPoint, bow: CGFloat, count: Int) -> [CGPoint] {
+        let length = hypot(b.x - a.x, b.y - a.y)
+        guard length > 0 else { return [a, b] }
+        let (dx, dy) = ((b.x - a.x) / length, (b.y - a.y) / length)
+        let c = CGPoint(x: (a.x + b.x) / 2 - dy * length * bow, y: (a.y + b.y) / 2 + dx * length * bow)
+        return (0...count).map { i in
+            let t = CGFloat(i) / CGFloat(count), u = 1 - t
+            return CGPoint(x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y)
+        }
+    }
+
+    /// A closed outline around `points` whose half-width at fraction `t` of the way is `radius(t)`,
+    /// with round ends.
+    static func taperedOutline(_ points: [CGPoint], radius: (CGFloat) -> CGFloat) -> CGPath {
+        var left: [CGPoint] = [], right: [CGPoint] = []
+        let n = points.count
+        for i in 0..<n {
+            let a = points[max(0, i - 1)], b = points[min(n - 1, i + 1)]
+            let l = max(hypot(b.x - a.x, b.y - a.y), 0.0001)
+            let (nx, ny) = (-(b.y - a.y) / l, (b.x - a.x) / l)
+            let r = radius(CGFloat(i) / CGFloat(max(n - 1, 1)))
+            left.append(CGPoint(x: points[i].x + nx * r, y: points[i].y + ny * r))
+            right.append(CGPoint(x: points[i].x - nx * r, y: points[i].y - ny * r))
+        }
+        let path = CGMutablePath()
+        path.move(to: left[0])
+        path.addLines(between: left)
+        let endR = radius(1), startR = radius(0)
+        let endAngle = atan2(left[n - 1].y - points[n - 1].y, left[n - 1].x - points[n - 1].x)
+        path.addArc(center: points[n - 1], radius: endR, startAngle: endAngle, endAngle: endAngle - .pi, clockwise: true)
+        for p in right.reversed() { path.addLine(to: p) }
+        let startAngle = atan2(right[0].y - points[0].y, right[0].x - points[0].x)
+        path.addArc(center: points[0], radius: startR, startAngle: startAngle, endAngle: startAngle - .pi, clockwise: true)
+        path.closeSubpath()
+        return path
+    }
+
     public func markerWidth(_ a: Annotation) -> CGFloat { a.size.lineWidth * 4 * scale }
 
     public func draw(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool = true) {
@@ -55,15 +138,32 @@ public struct AnnotationRenderer: Sendable {
         let w = lineWidth(a)
         switch a.kind {
         case .arrow(let from, let to):
-            let (line, head) = arrowPaths(from: from, to: to, width: w)
-            ctx.setStrokeColor(a.color.cgColor)
-            ctx.setLineWidth(w)
-            ctx.setLineCap(.round)
-            ctx.addPath(line)
-            ctx.strokePath()
-            ctx.setFillColor(a.color.cgColor)
-            ctx.addPath(head)
-            ctx.fillPath()
+            switch a.arrowStyle ?? .classic {
+            case .classic:
+                let (line, head) = arrowPaths(from: from, to: to, width: w)
+                ctx.setStrokeColor(a.color.cgColor)
+                ctx.setLineWidth(w)
+                ctx.setLineCap(.round)
+                ctx.addPath(line)
+                ctx.strokePath()
+                ctx.setFillColor(a.color.cgColor)
+                ctx.addPath(head)
+                ctx.fillPath()
+            case .open:
+                ctx.setStrokeColor(a.color.cgColor)
+                ctx.setLineWidth(w)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.addPath(openArrowPath(from: from, to: to, width: w))
+                ctx.strokePath()
+            case .ink:
+                // Each part on its own: overlapping outlines filled together could cancel out.
+                ctx.setFillColor(a.color.cgColor)
+                for part in inkArrowParts(from: from, to: to, width: w) {
+                    ctx.addPath(part)
+                    ctx.fillPath()
+                }
+            }
         case .pen(let points, let style, let strength, _):
             PenRenderer.draw(points, style: style, strength: strength, width: w, color: a.color.cgColor,
                              isComplete: isComplete, in: ctx)
@@ -325,8 +425,16 @@ public struct AnnotationRenderer: Sendable {
         let w = lineWidth(a)
         switch a.kind {
         case .arrow(let from, let to):
-            let (line, head) = arrowPaths(from: from, to: to, width: w)
-            return line.boundingBox.union(head.boundingBox).insetBy(dx: -w, dy: -w)
+            switch a.arrowStyle ?? .classic {
+            case .classic:
+                let (line, head) = arrowPaths(from: from, to: to, width: w)
+                return line.boundingBox.union(head.boundingBox).insetBy(dx: -w, dy: -w)
+            case .open:
+                return openArrowPath(from: from, to: to, width: w).boundingBox.insetBy(dx: -w, dy: -w)
+            case .ink:
+                return inkArrowParts(from: from, to: to, width: w).reduce(CGRect.null) { $0.union($1.boundingBox) }
+                    .insetBy(dx: -w / 2, dy: -w / 2)
+            }
         case .pen(let points, let style, let strength, _):
             return PenRenderer.path(points, style: style, strength: strength, width: w, isComplete: true).0
                 .boundingBox.insetBy(dx: -w, dy: -w)
@@ -353,6 +461,10 @@ public struct AnnotationRenderer: Sendable {
         let tolerance = max(6 * scale, lineWidth(a))
         switch a.kind {
         case .arrow(let from, let to):
+            if a.arrowStyle == .ink {
+                let shaft = inkShaft(from: from, to: to)
+                return zip(shaft, shaft.dropFirst()).contains { Self.distance(p, toSegment: $0, $1) <= tolerance }
+            }
             return Self.distance(p, toSegment: from, to) <= tolerance
         case .pen(let points, _, _, _):
             if points.count == 1 { return hypot(p.x - points[0].x, p.y - points[0].y) <= tolerance }

@@ -10,6 +10,12 @@ final class EditorToolbar: NSView {
     var onPenStyle: ((PenStyle) -> Void)?
     var onPenStrength: ((Double) -> Void)?
     var onRedactMode: ((RedactMode) -> Void)?
+    var onArrowStyle: ((ArrowStyle) -> Void)?
+    /// Shown while the arrow tool is on, like the pen's options.
+    private let arrowStyle = NSSegmentedControl()
+    private static let arrowStyles: [(ArrowStyle, String, String)] = [
+        (.classic, "arrow.up.right", "Classic arrow"), (.ink, "scribble", "Ink: drawn by hand"),
+        (.open, "chevron.right", "Open head")]
     private let redact = NSSegmentedControl(labels: ["Pixelate", "Solid"], trackingMode: .selectOne, target: nil, action: nil)
     var onCopy: (() -> Void)?
     var onCopyText: (() -> Void)?
@@ -99,6 +105,17 @@ final class EditorToolbar: NSView {
         smoothing.textColor = .secondaryLabelColor
         penGroup.setViews([penStyle, smoothing, strength], in: .leading)
         penGroup.isHidden = true
+        arrowStyle.segmentCount = Self.arrowStyles.count
+        arrowStyle.trackingMode = .selectOne
+        let glyphSmall = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        for (i, a) in Self.arrowStyles.enumerated() {
+            arrowStyle.setImage(NSImage(systemSymbolName: a.1, accessibilityDescription: a.2)?.withSymbolConfiguration(glyphSmall), forSegment: i)
+            arrowStyle.setToolTip(a.2, forSegment: i)
+            arrowStyle.setWidth(32, forSegment: i)
+        }
+        arrowStyle.selectedSegment = Self.arrowStyles.firstIndex { $0.0 == Self.savedArrowStyle } ?? 0
+        arrowStyle.target = self
+        arrowStyle.action = #selector(arrowStyleChanged)
         redact.selectedSegment = 0
         redact.target = self
         redact.action = #selector(redactChanged)
@@ -114,8 +131,6 @@ final class EditorToolbar: NSView {
         redoButton.target = self; redoButton.action = #selector(redoClicked)
         let clear = Self.iconButton("trash", "Remove all annotations")
         clear.target = self; clear.action = #selector(clearClicked)
-        let history = NSStackView(views: [undoButton, redoButton, clear])
-        history.spacing = 4
 
         let zoomOut = Self.iconButton("minus.magnifyingglass", "Zoom out (Cmd+-)")
         zoomOut.target = self; zoomOut.action = #selector(zoomOutClicked)
@@ -128,8 +143,6 @@ final class EditorToolbar: NSView {
         let fit = NSButton(title: "Fit", target: self, action: #selector(fitClicked))
         Self.styleTextButton(fit)
         fit.toolTip = "Zoom to fit (Cmd+9)"
-        let zoom = NSStackView(views: [zoomOut, zoomLabel, zoomIn, fit])
-        zoom.spacing = 4
         setHistory(canUndo: false, canRedo: false)
 
         let colors = NSStackView(views: swatches + [moreColors])
@@ -137,16 +150,20 @@ final class EditorToolbar: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         // Tool options come last on the left, so showing or hiding them moves nothing else.
+        let history = NSStackView(views: [undoButton, redoButton, clear])
+        history.spacing = 4
+        let zoom = NSStackView(views: [zoomOut, zoomLabel, zoomIn, fit])
+        zoom.spacing = 4
         let sizesDivider = Self.divider(), historyDivider = Self.divider()
         let row = NSStackView(views: [tools, Self.divider(), colors, sizesDivider, sizes, historyDivider, history,
-                                      penGroup, redact, spacer, zoom, copyText, copy])
+                                      penGroup, redact, arrowStyle, spacer, zoom, copyText, copy])
         row.spacing = 12
         row.setCustomSpacing(8, after: copyText)
         // A narrow window drops the groups that have keyboard shortcuts first (zoom, copy text,
         // undo), then the tool options and sizes; tools, colours and Copy always stay.
         row.setClippingResistancePriority(.defaultLow, for: .horizontal)
         for (views, priority) in [([zoom], 400), ([copyText], 450), ([historyDivider, history], 500),
-                                  ([penGroup, redact], 550), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
+                                  ([penGroup, redact, arrowStyle], 550), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
             views.forEach { row.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: priority), for: $0) }
         }
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
@@ -157,6 +174,7 @@ final class EditorToolbar: NSView {
             row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         highlightSwatch(0)
+        showOptions(for: Self.toolList[tools.selectedSegment].0)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -200,8 +218,30 @@ final class EditorToolbar: NSView {
 
     func selectTool(_ t: Tool) {
         tools.selectedSegment = Self.toolList.firstIndex { $0.0 == t } ?? 0
+        showOptions(for: t)
+    }
+
+    private func showOptions(for t: Tool) {
         penGroup.isHidden = t != .pen
         redact.isHidden = t != .pixelate
+        arrowStyle.isHidden = t != .arrow
+    }
+
+    /// The arrow style new arrows get, kept between launches.
+    static var savedArrowStyle: ArrowStyle {
+        get { UserDefaults.standard.string(forKey: "arrowStyle").flatMap(ArrowStyle.init(rawValue:)) ?? .classic }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "arrowStyle") }
+    }
+
+    /// Reflects a selected arrow's style.
+    func show(arrowStyle style: ArrowStyle) {
+        arrowStyle.selectedSegment = Self.arrowStyles.firstIndex { $0.0 == style } ?? 0
+    }
+
+    @objc private func arrowStyleChanged() {
+        let style = Self.arrowStyles[arrowStyle.selectedSegment].0
+        Self.savedArrowStyle = style
+        onArrowStyle?(style)
     }
 
     /// Reflects the selected shape's style.
@@ -320,8 +360,7 @@ final class EditorToolbar: NSView {
 
     @objc private func toolChanged() {
         let t = Self.toolList[tools.selectedSegment].0
-        penGroup.isHidden = t != .pen
-        redact.isHidden = t != .pixelate
+        showOptions(for: t)
         onTool?(t)
     }
 
