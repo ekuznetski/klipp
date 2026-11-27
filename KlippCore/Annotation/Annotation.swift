@@ -78,6 +78,8 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public var size: SizeLevel
     /// Tip of a comic-style tail pulled out of a text's background; nil for no tail.
     public var tail: CGPoint?
+    /// Where the tail leaves the background, relative to the text's origin; nil for its centre.
+    public var tailBase: CGPoint?
 
     public init(id: UUID = UUID(), kind: Kind, color: RGBA, size: SizeLevel) {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)

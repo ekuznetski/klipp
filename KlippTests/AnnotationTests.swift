@@ -268,11 +268,18 @@ struct AnnotationTests {
     @Test func tailIsDrawnTowardsItsTipAndNotForATipInside() {
         let box = CGRect(x: 0, y: 0, width: 100, height: 40)
         #expect(renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 20)) == nil)
-        let below = renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 100))!
-        #expect(abs(below.boundingBox.maxY - 100) < 0.01, "reaches the tip")
-        #expect(below.boundingBox.minY >= 0 && below.boundingBox.minY < 40, "starts inside the background")
-        let right = renderer.tailPath(box: box, tip: CGPoint(x: 200, y: 10))!
-        #expect(abs(right.boundingBox.maxX - 200) < 0.01 && right.boundingBox.minX < 100)
+        // The rounded end lands on the tip (path bounds, not control points).
+        let below = renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 100))!.boundingBoxOfPath
+        #expect(abs(below.maxY - 100) < 1, "reaches the tip: \(below.maxY)")
+        #expect(below.minY >= 0 && below.minY < 40, "starts inside the background")
+        let right = renderer.tailPath(box: box, tip: CGPoint(x: 200, y: 10))!.boundingBoxOfPath
+        #expect(abs(right.maxX - 200) < 1 && right.minX < 100)
+    }
+
+    @Test func tailBaseStaysInsideTheBackground() {
+        let box = CGRect(x: 0, y: 0, width: 100, height: 40)
+        let tail = renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 120), base: CGPoint(x: 95, y: 20))!.boundingBoxOfPath
+        #expect(tail.maxX <= 100.5, "base corners do not stick out of the background")
     }
 
     @Test func documentsWithoutTailsStillDecode() throws {

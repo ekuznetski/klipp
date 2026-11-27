@@ -40,7 +40,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case cropping(start: CGPoint)
         case handle(UUID, Handle, anchor: CGPoint)
     }
-    private enum Handle { case arrowStart, arrowEnd, corner(Int), tail }
+    private enum Handle { case arrowStart, arrowEnd, corner(Int), tail, tailBase }
 
     private var drag: Drag?
     /// Pen hold-to-straighten: the stroke becomes a straight line once the mouse rests this long.
@@ -253,7 +253,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .text:
             // The tail handle: at the tail's tip, or just below the background to pull one out.
             guard let box = renderer.textBackgroundRect(a) else { return [] }
-            return [(.tail, a.tail ?? CGPoint(x: box.midX, y: box.maxY + 10 * renderer.scale))]
+            let tip: (handle: Handle, point: CGPoint) = (.tail, a.tail ?? CGPoint(x: box.midX, y: box.maxY + 10 * renderer.scale))
+            // With a tail, a second handle moves where it leaves the background.
+            guard let base = renderer.tailBasePoint(a) else { return [tip] }
+            return [tip, (.tailBase, base)]
         case .pen: return []
         }
     }
@@ -403,6 +406,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case (.rectangle, .corner): a.kind = .rectangle(rect)
                 case (.pixelate, .corner): a.kind = .pixelate(rect)
                 case (.solid, .corner): a.kind = .solid(rect)
+                case (.text(let origin, _), .tailBase):
+                    let box = self.renderer.textBackgroundRect(a) ?? .null
+                    let q = CGPoint(x: min(max(p.x, box.minX), box.maxX), y: min(max(p.y, box.minY), box.maxY))
+                    a.tailBase = CGPoint(x: q.x - origin.x, y: q.y - origin.y)
                 case (.text, .tail):
                     // Dragged back into the background, the tail goes away.
                     let box = self.renderer.textBackgroundRect(a) ?? .null

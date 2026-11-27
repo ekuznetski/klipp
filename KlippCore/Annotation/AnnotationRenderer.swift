@@ -74,7 +74,7 @@ public struct AnnotationRenderer: Sendable {
         ctx.addPath(CGPath(roundedRect: box, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
         ctx.fillPath()
         // Filled on its own: in one path the overlap with the background would cancel out.
-        if let tip = a.tail, let tail = tailPath(box: box, tip: tip) {
+        if let tip = a.tail, let tail = tailPath(box: box, tip: tip, base: tailBasePoint(a)) {
             ctx.addPath(tail)
             ctx.fillPath()
         }
@@ -95,31 +95,51 @@ public struct AnnotationRenderer: Sendable {
 
     /// A comic-style tail from `box` to `tip`: a wedge whose base lies inside the background,
     /// across the line from the box centre to the tip, so it grows out of the background without a
-    /// seam on any side; its sides curve in slightly towards a sharp tip. Nil when the tip is inside.
-    public func tailPath(box: CGRect, tip: CGPoint) -> CGPath? {
+    /// seam on any side, ending in a rounded tip. Nil when the tip is inside.
+    public func tailPath(box: CGRect, tip: CGPoint, base: CGPoint? = nil) -> CGPath? {
         guard !box.contains(tip) else { return nil }
-        let c = CGPoint(x: box.midX, y: box.midY)
+        let c = base.map { CGPoint(x: min(max($0.x, box.minX), box.maxX), y: min(max($0.y, box.minY), box.maxY)) }
+            ?? CGPoint(x: box.midX, y: box.midY)
         let dx = tip.x - c.x, dy = tip.y - c.y
         let length = hypot(dx, dy)
         guard length > 0 else { return nil }
         // Unit vectors along the tail and across it.
         let ux = dx / length, uy = dy / length
         let nx = -uy, ny = ux
-        // Base half-width: a good part of the background's height, never wider than it allows.
-        let half = min(box.height * 0.5, box.width * 0.35, 22 * scale)
+        // Base half-width: a good part of the background's height, and both base corners stay inside
+        // the background so nothing sticks out next to the tail.
+        var half = min(box.height * 0.5, box.width * 0.35, 22 * scale)
+        // Along each axis, the base may reach at most the nearer edge on either side of the centre.
+        for (p, q, lo, hi) in [(c.x, nx, box.minX, box.maxX), (c.y, ny, box.minY, box.maxY)] where abs(q) > 0.001 {
+            half = min(half, min(hi - p, p - lo) / abs(q))
+        }
+        half = max(half, 2 * scale)
         let b1 = CGPoint(x: c.x + nx * half, y: c.y + ny * half)
         let b2 = CGPoint(x: c.x - nx * half, y: c.y - ny * half)
-        // Control points pulled a little towards the axis make the sides concave.
-        func control(_ b: CGPoint, _ sign: CGFloat) -> CGPoint {
-            let m = CGPoint(x: (b.x + tip.x) / 2, y: (b.y + tip.y) / 2)
-            return CGPoint(x: m.x - sign * nx * half * 0.2, y: m.y - sign * ny * half * 0.2)
+        // Straight sides meeting in a rounded tip (an arc tangent to both sides). The corner is moved
+        // out so that the rounded end, not the hidden corner, lands on the tip the user dragged to;
+        // the corner's angle depends on how far it moves, so a few steps settle it.
+        // The radius stays under half the base width, so the corner's distance converges.
+        let radius = min(4 * scale, half / 2)
+        var extend: CGFloat = 0
+        for _ in 0..<12 {
+            let halfAngle = atan2(half, length + extend)
+            extend = radius / sin(halfAngle) - radius
         }
+        let corner = CGPoint(x: tip.x + ux * extend, y: tip.y + uy * extend)
         let path = CGMutablePath()
         path.move(to: b1)
-        path.addQuadCurve(to: tip, control: control(b1, 1))
-        path.addQuadCurve(to: b2, control: control(b2, -1))
+        path.addArc(tangent1End: corner, tangent2End: b2, radius: radius)
+        path.addLine(to: b2)
         path.closeSubpath()
         return path
+    }
+
+    /// The point a text's tail leaves from, in pixels, or nil without a tail.
+    public func tailBasePoint(_ a: Annotation) -> CGPoint? {
+        guard a.tail != nil, case .text(let origin, _) = a.kind, let box = textBackgroundRect(a) else { return nil }
+        guard let rel = a.tailBase else { return CGPoint(x: box.midX, y: box.midY) }
+        return CGPoint(x: min(max(origin.x + rel.x, box.minX), box.maxX), y: min(max(origin.y + rel.y, box.minY), box.maxY))
     }
 
     /// The finished image: annotations burned in, on the canvas enlarged for shapes past the
