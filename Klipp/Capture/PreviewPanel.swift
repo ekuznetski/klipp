@@ -121,6 +121,10 @@ private final class PreviewView: NSView, NSDraggingSource {
     private var fileURL: (() -> URL?)?
     private var image: CGImage?
     private let imageLayer = CALayer()
+    /// On hover: the image dims and "Edit" says what a click does.
+    private let hoverLayer = CALayer()
+    private let editPill = CALayer()
+    private let editLabel = CATextLayer()
     private let closeButton = NSButton()
     private var mouseDownPoint: CGPoint?
 
@@ -134,6 +138,19 @@ private final class PreviewView: NSView, NSDraggingSource {
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.minificationFilter = .trilinear
         layer?.addSublayer(imageLayer)
+
+        hoverLayer.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        hoverLayer.opacity = 0
+        editLabel.string = "Edit"
+        editLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        editLabel.fontSize = 13
+        editLabel.foregroundColor = NSColor.white.cgColor
+        editLabel.alignmentMode = .center
+        editPill.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        editPill.cornerRadius = 11
+        editPill.addSublayer(editLabel)
+        hoverLayer.addSublayer(editPill)
+        layer?.addSublayer(hoverLayer)
 
         closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
@@ -167,25 +184,47 @@ private final class PreviewView: NSView, NSDraggingSource {
     func clear() {
         image = nil
         imageLayer.contents = nil
-        closeButton.isHidden = true
+        setHovered(false, animated: false)
         onOpen = nil
         fileURL = nil
     }
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         imageLayer.frame = bounds
+        hoverLayer.frame = bounds
+        let size = CGSize(width: 56, height: 22)
+        editPill.frame = CGRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
+                                width: size.width, height: size.height)
+        // CATextLayer draws its line from the top of its frame: a 17 pt frame 2 pt below the pill's
+        // top centres one 13 pt line.
+        editLabel.frame = CGRect(x: 0, y: 3, width: size.width, height: 17)
+        editLabel.contentsScale = window?.backingScaleFactor ?? 2
+        CATransaction.commit()
+    }
+
+    func setHovered(_ hovered: Bool, animated: Bool = true) {
+        closeButton.isHidden = !hovered
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.15 : 0)
+        CATransaction.setDisableActions(!animated)
+        hoverLayer.opacity = hovered ? 1 : 0
+        CATransaction.commit()
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { closeButton.isHidden = false; onHover?(true) }
-    override func mouseExited(with event: NSEvent) { closeButton.isHidden = true; onHover?(false) }
+    override func mouseEntered(with event: NSEvent) { setHovered(true); onHover?(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false); onHover?(false) }
+    // A preview that appears under the cursor gets no mouseEntered; the first move over it counts.
+    override func mouseMoved(with event: NSEvent) { if closeButton.isHidden { setHovered(true) } }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func closeClicked() { onClose?() }
