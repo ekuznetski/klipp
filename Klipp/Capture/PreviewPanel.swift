@@ -8,8 +8,6 @@ final class PreviewPanel: NSPanel {
     static let shared = PreviewPanel()
 
     private let preview = PreviewView()
-    /// The panel is the card plus a transparent margin, so the card can grow on hover without clipping.
-    private let container = PreviewContainer()
     private var hideTimer: Timer?
     private static let maxSize = CGSize(width: 240, height: 160)
     private static let visibleSeconds: TimeInterval = 5
@@ -24,15 +22,7 @@ final class PreviewPanel: NSPanel {
         hasShadow = true
         animationBehavior = .none
         isReleasedWhenClosed = false
-        container.addSubview(preview)
-        let m = PreviewHover.margin
-        NSLayoutConstraint.activate([
-            preview.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: m),
-            preview.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -m),
-            preview.topAnchor.constraint(equalTo: container.topAnchor, constant: m),
-            preview.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -m),
-        ])
-        contentView = container
+        contentView = preview
         preview.onHover = { [weak self] inside in
             if inside { self?.hideTimer?.invalidate(); self?.cancelFadeOut() } else { self?.scheduleHide() }
         }
@@ -55,8 +45,7 @@ final class PreviewPanel: NSPanel {
         if origin.y < area.minY { origin.y = point.y + 16 }
         origin.x = min(max(origin.x, area.minX), area.maxX - size.width)
         origin.y = min(max(origin.y, area.minY), area.maxY - size.height)
-        cardFrame = CGRect(origin: origin, size: size)
-        setFrame(cardFrame.insetBy(dx: -PreviewHover.margin, dy: -PreviewHover.margin), display: true)
+        setFrame(CGRect(origin: origin, size: size), display: true)
         // Fade and grow in slightly; the clipboard is already filled, this is only the visual.
         fadeGeneration += 1
         alphaValue = 0
@@ -77,7 +66,7 @@ final class PreviewPanel: NSPanel {
             layer.add(grow, forKey: "grow")
         }
         // A preview that appears under a resting cursor gets no mouseEntered: treat it as hovered.
-        if cardFrame.contains(NSEvent.mouseLocation) { hideTimer?.invalidate() } else { scheduleHide() }
+        if frame.contains(NSEvent.mouseLocation) { hideTimer?.invalidate() } else { scheduleHide() }
     }
 
     /// Hides the preview; `animated` fades it out (timeout, close button), otherwise it goes at once
@@ -106,8 +95,6 @@ final class PreviewPanel: NSPanel {
     }
 
     private var fadeGeneration = 0
-    /// The card on screen, without the margin.
-    private var cardFrame = CGRect.zero
 
     /// The mouse came back while the preview was fading out: keep it.
     private func cancelFadeOut() {
@@ -127,14 +114,6 @@ final class PreviewPanel: NSPanel {
     }
 }
 
-/// Fills the panel; the transparent margin around the card does not take clicks.
-private final class PreviewContainer: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === self ? nil : hit
-    }
-}
-
 private final class PreviewView: NSView, NSDraggingSource {
     var onHover: ((Bool) -> Void)?
     var onClose: (() -> Void)?
@@ -151,7 +130,6 @@ private final class PreviewView: NSView, NSDraggingSource {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = 10
         layer?.cornerCurve = .continuous
@@ -219,7 +197,9 @@ private final class PreviewView: NSView, NSDraggingSource {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        imageLayer.frame = bounds
+        // bounds and position, not frame: the frame is meaningless while the layer is zoomed.
+        imageLayer.bounds = bounds
+        imageLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
         hoverLayer.frame = bounds
         let size = CGSize(width: 64, height: 26)
         editPill.frame = CGRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
@@ -238,23 +218,24 @@ private final class PreviewView: NSView, NSDraggingSource {
         CATransaction.setDisableActions(!animated)
         hoverLayer.opacity = hovered ? 1 : 0
         CATransaction.commit()
-        // The whole card (border, corners, pill, close button) grows together, around its centre.
+        // Only the screenshot zooms; the card, border, corners, pill and close button keep their size
+        // (the card layer clips the zoomed image to its rounded corners).
         let factor = PreviewHover.factor(hovered: hovered, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        if let layer, layer.transform.m11 != factor {
-            let to = PreviewHover.transform(factor: factor, size: bounds.size)
+        if imageLayer.transform.m11 != factor {
+            let to = PreviewHover.transform(factor: factor)
             if animated {
-                let grow = CABasicAnimation(keyPath: "transform")
-                grow.fromValue = layer.presentation()?.transform ?? layer.transform
-                grow.toValue = to
-                grow.duration = PreviewHover.duration
-                grow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                layer.add(grow, forKey: "hoverScale")
+                let zoom = CABasicAnimation(keyPath: "transform")
+                zoom.fromValue = imageLayer.presentation()?.transform ?? imageLayer.transform
+                zoom.toValue = to
+                zoom.duration = PreviewHover.duration
+                zoom.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                imageLayer.add(zoom, forKey: "hoverZoom")
             } else {
-                layer.removeAnimation(forKey: "hoverScale")
+                imageLayer.removeAnimation(forKey: "hoverZoom")
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer.transform = to
+            imageLayer.transform = to
             CATransaction.commit()
         }
     }
