@@ -7,13 +7,18 @@ import QuickLookUI
 /// drag or delete together; the right-click menu has the rest. Delete moves to the Trash.
 /// Thumbnails are decoded off the main thread at strip size and cached.
 @MainActor
-final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSSearchFieldDelegate {
     var onSelect: ((CaptureRecord) -> Void)?
     var onDelete: (([CaptureRecord]) -> Void)?
     var onCopy: (([CaptureRecord]) -> Void)?
     var onCopyText: ((CaptureRecord) -> Void)?
 
     private let table = DeletableTable()
+    /// Finds screenshots by the text on them, their captions and the app or window they came from.
+    private let search = NSSearchField()
+    private var allRecords: [CaptureRecord] = []
+    /// What each screenshot can be found by, read from disk once per screenshot.
+    private var searchable: [String: String] = [:]
     private enum Row { case header(String), capture(CaptureRecord) }
     private var rows: [Row] = []
     private var records: [CaptureRecord] { rows.compactMap { if case .capture(let r) = $0 { r } else { nil } } }
@@ -53,10 +58,27 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
+        search.placeholderString = "Search text, app"
+        search.controlSize = .small
+        search.font = .systemFont(ofSize: 11)
+        search.delegate = self
+        search.sendsSearchStringImmediately = true
+        search.target = self
+        search.action = #selector(searchChanged)
+        search.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(search)
         NSLayoutConstraint.activate([
+            search.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            search.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor), scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        TextIndex.shared.onIndexed = { [weak self] name in
+            guard let self else { return }
+            self.searchable[name] = nil
+            if !self.query.isEmpty { self.rebuildRows() }
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -86,12 +108,47 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         rows.firstIndex { if case .capture(let r) = $0 { r.name == name } else { false } }
     }
 
-    /// Captures grouped under Today, Yesterday or the date.
+    private var query: String { search.stringValue.trimmingCharacters(in: .whitespaces) }
+
+    /// Cmd+F: type to find a screenshot.
+    func focusSearch() { window?.makeFirstResponder(search) }
+
+    @objc private func searchChanged() { rebuildRows() }
+
+    /// Esc in the field clears it and gives the keyboard back to the list.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        search.stringValue = ""
+        rebuildRows()
+        window?.makeFirstResponder(table)
+        return true
+    }
+
+    private func searchableText(of record: CaptureRecord) -> String {
+        if let cached = searchable[record.name] { return cached }
+        let recognized = (try? Data(contentsOf: record.textURL)).map { String(decoding: $0, as: UTF8.self) }
+        let document = (try? Data(contentsOf: record.annotationsURL)).flatMap { try? AnnotationDocument.decode($0, fallbackScale: 2) }
+        let text = HistorySearch.searchableText(recognized: recognized, document: document, source: CaptureStore.source(of: record))
+        searchable[record.name] = text
+        return text
+    }
+
+    /// Re-reads the folder; screenshots without recognised text yet are read in the background.
     func reload() {
+        allRecords = CaptureStore(folder: CaptureSettings.folder).list()
+        searchable = [:]
+        rebuildRows()
+        TextIndex.shared.backfill(allRecords)
+    }
+
+    /// Captures matching the search, grouped under Today, Yesterday or the date.
+    private func rebuildRows() {
+        let selected = selectedRecords.map(\.name)
+        let q = query
         let calendar = Calendar.current
         var built: [Row] = []
         var lastDay: Date?
-        for r in CaptureStore(folder: CaptureSettings.folder).list() {
+        for r in allRecords where q.isEmpty || HistorySearch.matches(q, in: searchableText(of: r)) {
             let day = calendar.startOfDay(for: r.date)
             if day != lastDay {
                 lastDay = day
@@ -105,6 +162,8 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         rows = built
         suppressSelection = true
         table.reloadData()
+        let keep = IndexSet(selected.compactMap { row(of: $0) })
+        table.selectRowIndexes(keep, byExtendingSelection: false)
         suppressSelection = false
     }
 
@@ -121,6 +180,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     func refreshThumbnail(_ record: CaptureRecord) {
         thumbnails.removeObject(forKey: record.name as NSString)
+        searchable[record.name] = nil  // captions may have changed
         if let i = row(of: record.name) {
             table.reloadData(forRowIndexes: [i], columnIndexes: [0])
         }

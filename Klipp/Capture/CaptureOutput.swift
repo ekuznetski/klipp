@@ -50,6 +50,7 @@ final class CaptureOutput {
             let result: Result<CaptureRecord, Error>? = store.map { s in
                 Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date, source: source) }
             }
+            if case .success(let record) = result { TextIndex.shared.index(record) }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
                 guard output.generation == gen else { return }

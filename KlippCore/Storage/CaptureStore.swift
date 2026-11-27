@@ -13,6 +13,8 @@ public struct CaptureRecord: Equatable, Sendable {
 
     /// `source.json` beside the original: the app and window the screenshot was taken from.
     public var sourceURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("source.json") }
+    /// `text.txt` beside the original: the text recognised on it, for search.
+    public var textURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("text.txt") }
 }
 
 /// The app and window under the selection when the screenshot was taken.

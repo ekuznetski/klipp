@@ -30,6 +30,7 @@ enum MainMenu {
         edit.addItem(withTitle: "Duplicate", action: Selector(("duplicate:")), keyEquivalent: "d")
         edit.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Find Screenshot", action: #selector(EditorWindowController.findScreenshot(_:)), keyEquivalent: "f")
         main.addItem(submenu(edit, title: "Edit"))
 
         let view = NSMenu(title: "View")
