@@ -14,7 +14,9 @@ public struct AnnotationRenderer: Sendable {
     public func lineWidth(_ a: Annotation) -> CGFloat { a.size.lineWidth * scale }
     public func fontSize(_ a: Annotation) -> CGFloat { a.size.fontSize * scale }
     var cornerRadius: CGFloat { 4 * scale }
-    var textPadding: CGFloat { 4 * scale }
+    /// Space around a text inside its background: more at the sides than above and below.
+    var textPaddingX: CGFloat { 4 * scale }
+    var textPaddingY: CGFloat { 2 * scale }
     var pixelBlock: CGFloat { 8 * scale }
 
     // MARK: Drawing
@@ -66,9 +68,11 @@ public struct AnnotationRenderer: Sendable {
     public func drawTextBackground(_ a: Annotation, in ctx: CGContext) -> TextLayout? {
         guard case .text(let origin, let string) = a.kind else { return nil }
         let layout = textLayout(string, origin: origin, fontSize: fontSize(a))
+        let box = textBackground(layout)
         ctx.saveGState()
         ctx.setFillColor(a.color.cgColor)
-        ctx.addPath(CGPath(roundedRect: textBackground(layout), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+        ctx.addPath(CGPath(roundedRect: box, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+        if let tip = a.tail, let tail = tailPath(box: box, tip: tip) { ctx.addPath(tail) }
         ctx.fillPath()
         ctx.restoreGState()
         return layout
@@ -77,7 +81,37 @@ public struct AnnotationRenderer: Sendable {
     /// Colour of the letters on a text annotation's background.
     public func textInk(_ a: Annotation) -> RGBA { a.color.isLight ? RGBA(0, 0, 0) : RGBA(1, 1, 1) }
 
-    func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPadding, dy: -textPadding / 2) }
+    func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPaddingX, dy: -textPaddingY) }
+
+    /// The rounded background of a text annotation (without its tail), or nil for other shapes.
+    public func textBackgroundRect(_ a: Annotation) -> CGRect? {
+        guard case .text(let origin, let string) = a.kind else { return nil }
+        return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
+    }
+
+    /// A comic-style tail from the side of `box` facing `tip`: a triangle whose base sits on the
+    /// straight part of that side, next to the point nearest the tip. Nil when the tip is inside.
+    public func tailPath(box: CGRect, tip: CGPoint) -> CGPath? {
+        guard !box.contains(tip) else { return nil }
+        let dx = tip.x < box.minX ? tip.x - box.minX : tip.x > box.maxX ? tip.x - box.maxX : 0
+        let dy = tip.y < box.minY ? tip.y - box.minY : tip.y > box.maxY ? tip.y - box.maxY : 0
+        let r = min(cornerRadius, box.width / 2, box.height / 2)
+        let path = CGMutablePath()
+        if abs(dx) >= abs(dy) {
+            // Left or right side.
+            let x = dx < 0 ? box.minX : box.maxX
+            let half = max(0, min(8 * scale, (box.height - 2 * r) / 2))
+            let y = min(max(tip.y, box.minY + r + half), box.maxY - r - half)
+            path.addLines(between: [CGPoint(x: x, y: y - half), tip, CGPoint(x: x, y: y + half)])
+        } else {
+            let y = dy < 0 ? box.minY : box.maxY
+            let half = max(0, min(8 * scale, (box.width - 2 * r) / 2))
+            let x = min(max(tip.x, box.minX + r + half), box.maxX - r - half)
+            path.addLines(between: [CGPoint(x: x - half, y: y), tip, CGPoint(x: x + half, y: y)])
+        }
+        path.closeSubpath()
+        return path
+    }
 
     /// The finished image: annotations burned in, on the canvas enlarged for shapes past the
     /// original (see `canvasRect`), cut to `crop` when given, with rounded corners (transparent
@@ -202,7 +236,9 @@ public struct AnnotationRenderer: Sendable {
                 .boundingBox.insetBy(dx: -w, dy: -w)
         case .rectangle(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
         case .text(let origin, let string):
-            return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
+            let box = textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
+            guard let tip = a.tail, !box.contains(tip) else { return box }
+            return box.union(CGRect(origin: tip, size: .zero)).insetBy(dx: -1, dy: -1)
         case .pixelate(let r), .solid(let r): return r.standardized
         }
     }

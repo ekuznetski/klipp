@@ -29,7 +29,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case cropping(start: CGPoint)
         case handle(UUID, Handle, anchor: CGPoint)
     }
-    private enum Handle { case arrowStart, arrowEnd, corner(Int) }
+    private enum Handle { case arrowStart, arrowEnd, corner(Int), tail }
 
     private var drag: Drag?
     /// Pen hold-to-straighten: the stroke becomes a straight line once the mouse rests this long.
@@ -238,7 +238,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let s = r.standardized
             return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
                     (.corner(2), CGPoint(x: s.maxX, y: s.maxY)), (.corner(3), CGPoint(x: s.minX, y: s.maxY))]
-        case .pen, .text: return []
+        case .text:
+            // The tail handle: at the tail's tip, or just below the background to pull one out.
+            guard let box = renderer.textBackgroundRect(a) else { return [] }
+            return [(.tail, a.tail ?? CGPoint(x: box.midX, y: box.maxY + 10 * renderer.scale))]
+        case .pen: return []
         }
     }
 
@@ -383,6 +387,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case (.rectangle, .corner): a.kind = .rectangle(rect)
                 case (.pixelate, .corner): a.kind = .pixelate(rect)
                 case (.solid, .corner): a.kind = .solid(rect)
+                case (.text, .tail):
+                    // Dragged back into the background, the tail goes away.
+                    let box = self.renderer.textBackgroundRect(a) ?? .null
+                    a.tail = box.contains(p) ? nil : p
                 default: break
                 }
             }

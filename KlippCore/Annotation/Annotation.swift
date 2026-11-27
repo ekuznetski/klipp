@@ -43,6 +43,8 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public var kind: Kind
     public var color: RGBA
     public var size: SizeLevel
+    /// Tip of a comic-style tail pulled out of a text's background; nil for no tail.
+    public var tail: CGPoint?
 
     public init(id: UUID = UUID(), kind: Kind, color: RGBA, size: SizeLevel) {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)
@@ -59,6 +61,7 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case .pixelate(let r): copy.kind = .pixelate(r.offsetBy(dx: d.dx, dy: d.dy))
         case .solid(let r): copy.kind = .solid(r.offsetBy(dx: d.dx, dy: d.dy))
         }
+        copy.tail = tail.map(m)
         return copy
     }
 }

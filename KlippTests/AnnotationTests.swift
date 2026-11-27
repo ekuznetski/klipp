@@ -254,6 +254,34 @@ struct AnnotationTests {
         #expect(alpha(cut, 0, 0) == 0 && alpha(cut, 30, 20) == 255, "a crop is rounded too")
     }
 
+    // MARK: Text tail
+
+    @Test func textTailExtendsBoundsAndMovesWithTheText() {
+        var t = Annotation(kind: .text(origin: CGPoint(x: 40, y: 40), string: "Hi"), color: red, size: .medium)
+        let box = renderer.textBackgroundRect(t)!
+        t.tail = CGPoint(x: box.midX, y: box.maxY + 60)
+        #expect(renderer.bounds(t).maxY >= box.maxY + 60)
+        let moved = t.moved(by: CGVector(dx: 5, dy: 7))
+        #expect(moved.tail == CGPoint(x: box.midX + 5, y: box.maxY + 67))
+    }
+
+    @Test func tailIsDrawnTowardsItsTipAndNotForATipInside() {
+        let box = CGRect(x: 0, y: 0, width: 100, height: 40)
+        #expect(renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 20)) == nil)
+        let below = renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 100))!
+        #expect(below.boundingBox.minY == 40 && below.boundingBox.maxY == 100, "base on the bottom side")
+        let right = renderer.tailPath(box: box, tip: CGPoint(x: 200, y: 10))!
+        #expect(right.boundingBox.minX == 100, "base on the right side")
+    }
+
+    @Test func documentsWithoutTailsStillDecode() throws {
+        let t = Annotation(kind: .text(origin: .zero, string: "x"), color: red, size: .small)
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(t)) as! [String: Any]
+        json.removeValue(forKey: "tail")
+        let back = try JSONDecoder().decode(Annotation.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(back.tail == nil && back.kind == t.kind)
+    }
+
     private func alpha(_ image: CGImage, _ x: Int, _ y: Int) -> Int {
         let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
