@@ -17,7 +17,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             window = w
         }
         // An LSUIElement app is never active on its own, so the window needs an explicit activation.
-        NSApp.activate()
+        AppActivation.bringToFront()
         window?.makeKeyAndOrderFront(nil)
     }
 

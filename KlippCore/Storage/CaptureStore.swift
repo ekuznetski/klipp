@@ -10,6 +10,32 @@ public struct CaptureRecord: Equatable, Sendable {
     public let originalURL: URL
     public let annotationsURL: URL
     public let date: Date
+
+    /// `source.json` beside the original: the app and window the screenshot was taken from.
+    public var sourceURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("source.json") }
+    /// `text.txt` beside the original: the text recognised on it, for search.
+    public var textURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("text.txt") }
+}
+
+/// The app and window under the selection when the screenshot was taken.
+public struct CaptureSource: Codable, Equatable, Sendable {
+    /// Empty when no window was under the selection (the desktop).
+    public var app: String
+    public var bundleID: String?
+    public var window: String?
+    /// The selected area in global screen points, top-left origin (as CGWindowList reports
+    /// windows), so the same area can be taken again.
+    public var area: CGRect?
+
+    public init(app: String, bundleID: String? = nil, window: String? = nil, area: CGRect? = nil) {
+        (self.app, self.bundleID, self.window, self.area) = (app, bundleID, window, area)
+    }
+
+    /// One line for the history: "Safari - Klipp issues", the app alone, or nothing.
+    public var summary: String {
+        guard let window, !window.isEmpty, window != app else { return app }
+        return "\(app) - \(window)"
+    }
 }
 
 /// Files of the screenshot history. Pure file-system logic, no UI.
@@ -23,7 +49,15 @@ public struct CaptureStore: Sendable {
 
     private var metaFolder: URL { folder.appendingPathComponent(".klipp", isDirectory: true) }
 
+    private static let localFormatter = makeFormatter(.current)
+    private static let formatterLock = NSLock()
+
+    /// DateFormatter is expensive to create (the history lists many names); the local one is shared.
     private static func formatter(_ timeZone: TimeZone) -> DateFormatter {
+        timeZone == .current ? localFormatter : makeFormatter(timeZone)
+    }
+
+    private static func makeFormatter(_ timeZone: TimeZone) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = timeZone
@@ -34,7 +68,8 @@ public struct CaptureStore: Sendable {
     /// `Klipp 2026-11-27 12.30.05`, with ` 2`, ` 3`... when that name is taken (several captures in
     /// one second).
     public static func name(for date: Date, timeZone: TimeZone = .current, isTaken: (String) -> Bool) -> String {
-        let base = "Klipp \(formatter(timeZone).string(from: date))"
+        let stamp = formatterLock.withLock { formatter(timeZone).string(from: date) }
+        let base = "Klipp \(stamp)"
         guard isTaken(base) else { return base }
         var n = 2
         while isTaken("\(base) \(n)") { n += 1 }
@@ -45,7 +80,7 @@ public struct CaptureStore: Sendable {
     static func parse(_ name: String, timeZone: TimeZone = .current) -> (date: Date, index: Int)? {
         guard name.hasPrefix("Klipp "), name.count >= 25 else { return nil }
         let stamp = String(name.dropFirst(6).prefix(19))
-        guard let date = formatter(timeZone).date(from: stamp) else { return nil }
+        guard let date = formatterLock.withLock({ formatter(timeZone).date(from: stamp) }) else { return nil }
         let rest = name.dropFirst(25)
         if rest.isEmpty { return (date, 1) }
         guard rest.first == " ", let n = Int(rest.dropFirst()) else { return nil }
@@ -61,10 +96,11 @@ public struct CaptureStore: Sendable {
                              date: date)
     }
 
-    /// Writes a new capture: the visible PNG, the original and empty annotations. The name is claimed
-    /// by creating its metadata folder, which fails if another save got there first, so concurrent
-    /// saves never share a name. A failed save leaves nothing behind.
-    public func save(png: Data, date: Date) throws -> CaptureRecord {
+    /// Writes a new capture: the visible PNG, the original and the annotations (empty unless given,
+    /// for a capture edited before it was saved). The name is claimed by creating its metadata
+    /// folder, which fails if another save got there first, so concurrent saves never share a name. A failed save leaves nothing behind.
+    public func save(png: Data, original: Data, annotations: Data = CaptureStore.emptyAnnotations, date: Date,
+                     source: CaptureSource? = nil) throws -> CaptureRecord {
         let fm = FileManager.default
         try fm.createDirectory(at: metaFolder, withIntermediateDirectories: true)
         var taken = Set<String>()
@@ -81,8 +117,9 @@ public struct CaptureStore: Sendable {
                 continue
             }
             do {
-                try png.write(to: record.originalURL, options: .atomic)
-                try Self.emptyAnnotations.write(to: record.annotationsURL, options: .atomic)
+                try original.write(to: record.originalURL, options: .atomic)
+                try annotations.write(to: record.annotationsURL, options: .atomic)
+                if let source { try JSONEncoder().encode(source).write(to: record.sourceURL, options: .atomic) }
                 try png.write(to: record.pngURL, options: .atomic)
             } catch {
                 try? fm.removeItem(at: meta)
@@ -95,6 +132,11 @@ public struct CaptureStore: Sendable {
 
     /// Captures that still have their original, newest first by capture time (from the name, which
     /// survives copying and syncing; the file date is the fallback for renamed folders).
+    /// Where the screenshot was taken, for screenshots taken since Klipp records it.
+    public static func source(of record: CaptureRecord) -> CaptureSource? {
+        (try? Data(contentsOf: record.sourceURL)).flatMap { try? JSONDecoder().decode(CaptureSource.self, from: $0) }
+    }
+
     public func list() -> [CaptureRecord] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: metaFolder.path) else { return [] }
@@ -114,6 +156,7 @@ public struct CaptureStore: Sendable {
     /// the editable original and annotations are kept.
     public func delete(_ record: CaptureRecord) throws {
         let fm = FileManager.default
+        Log.store.notice("delete \(record.name, privacy: .public)")
         do { try fm.removeItem(at: record.pngURL) } catch CocoaError.fileNoSuchFile {}
         try fm.removeItem(at: record.originalURL.deletingLastPathComponent())
     }

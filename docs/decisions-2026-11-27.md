@@ -75,3 +75,4 @@ Source: prd.md. Each item: question, then the settled answer.
 - Measured after stages 2-3: hotkey to overlay median 59 ms on three displays (Shottr 99, Capso 260). Clipboard encoding runs after the overlay is gone.
 - Setting "Dim the screen while selecting" (default on); off looks like Shottr (frozen frame, border only).
 - Crosshair cursor while capturing via the private "SetsCursorInBackground" connection property (macOS ignores cursor changes from a background app and a hotkey cannot activate one). Looked up at run time; if removed, the arrow stays.
+- Resource use is checked after every stage (owner): baseline 14 MB idle after launch, 23 MB after a capture, 0% CPU idle. Overlay windows are closed (not just ordered out) so display frames are freed.

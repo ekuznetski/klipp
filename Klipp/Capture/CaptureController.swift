@@ -7,11 +7,21 @@ final class CaptureController {
     private let grabber = ScreenGrabber()
     private var overlays: [CGDirectDisplayID: CaptureOverlayWindow] = [:]
     private var pendingFinish: (CGDirectDisplayID, CGRect)?
+    /// Per display, the windows on screen at the start in overlay coordinates, with where they come from.
+    private var windowSources: [CGDirectDisplayID: [(CGRect, CaptureSource)]] = [:]
     /// Incremented per capture so frames from a cancelled capture never reach a newer one.
     private var session = 0
     private var askingPermission = false
+    /// The app that was active when the capture started; it gets the focus back afterwards.
+    private var previousApp: NSRunningApplication?
+    private var cursorHidden = false
+    private var startedAt: UInt64 = 0
+
+    /// The app's one controller, for "Recapture Same Area" from the history.
+    private(set) static weak var shared: CaptureController?
 
     init() {
+        Self.shared = self
         BackgroundCursor.enable()
         // Enumerating screen content before permission is granted would trigger the system prompt
         // before Klipp has explained why it needs it.
@@ -22,31 +32,44 @@ final class CaptureController {
         // Switching apps (Cmd+Tab) takes the keyboard away from the overlay, so Esc would no longer
         // reach it: end the capture instead of leaving the screen dimmed.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-                                                          object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.isCapturing == true { self?.close() } }
+                                                          object: nil, queue: .main) { [weak self] note in
+            // Klipp itself becomes active for the capture; only another app ends it.
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated {
+                guard pid != ProcessInfo.processInfo.processIdentifier else { return }
+                // The user chose that app: it keeps the focus, no restore over it.
+                if self?.isCapturing == true { self?.close(restoreFocus: false) }
+            }
         }
     }
 
     var isCapturing: Bool { !overlays.isEmpty }
 
     func start() {
-        guard !isCapturing, !askingPermission else { return }
+        guard !isCapturing, !askingPermission else {
+            Log.capture.notice("start ignored capturing=\(self.isCapturing, privacy: .public) askingPermission=\(self.askingPermission, privacy: .public)")
+            return
+        }
         askingPermission = true
         let granted = CapturePermission.ensureGranted()
         askingPermission = false
-        guard granted else { return }
+        guard granted else { Log.capture.error("start: screen recording not granted"); return }
+        startedAt = DispatchTime.now().uptimeNanoseconds
+        Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public)")
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
         // frames replace the live view a moment later, before anything on screen can change.
-        let windowFrames = Self.onScreenWindowFrames()
+        let onScreen = Self.onScreenWindows()
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        windowSources = [:]
         for screen in NSScreen.screens {
             guard let id = screen.displayID else { continue }
-            let local = windowFrames
-                .map { CaptureGeometry.localRect(fromGlobalTopLeft: $0, screenFrame: screen.frame,
-                                                 primaryScreenHeight: primaryHeight) }
-                .filter { $0.intersects(CGRect(origin: .zero, size: screen.frame.size)) }
-            let window = CaptureOverlayWindow(screen: screen, windows: local) { [weak self] rect in
+            let local = onScreen
+                .map { (CaptureGeometry.localRect(fromGlobalTopLeft: $0.frame, screenFrame: screen.frame,
+                                                  primaryScreenHeight: primaryHeight), $0.source) }
+                .filter { $0.0.intersects(CGRect(origin: .zero, size: screen.frame.size)) }
+            windowSources[id] = local
+            let window = CaptureOverlayWindow(screen: screen, windows: local.map(\.0)) { [weak self] rect in
                 self?.finish(display: id, selection: rect)
             }
             overlays[id] = window
@@ -55,75 +78,167 @@ final class CaptureController {
         let mouse = NSEvent.mouseLocation
         let active = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.displayID
             ?? NSScreen.main?.displayID
-        if let window = active.flatMap({ overlays[$0] }) ?? overlays.values.first {
+        let keyWindow = active.flatMap({ overlays[$0] }) ?? overlays.values.first
+        if let window = keyWindow {
             window.makeKey()
             window.makeFirstResponder(window.overlay)
+            window.overlay.refreshAtMouse()
         }
-        NSCursor.crosshair.set()
+        // Other processes reset the system cursor to the arrow at any moment (measured: every
+        // 20-30 ms while the mouse moves), so a crosshair cursor cannot be kept reliably. The
+        // cursor is hidden for the capture and the overlay draws the pointer itself. Hiding
+        // applies to the active app, so Klipp takes the focus for the capture; the overlay hides
+        // the change.
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApp = front
+            AppActivation.bringToFront()
+        }
+        NSCursor.hide()
+        cursorHidden = true
 
         session += 1
         let current = session
-        grabber.grabAll(Set(overlays.keys)) { [weak self] id, result in
-            guard let self, self.session == current, let window = self.overlays[id] else { return }
-            let image: CGImage
-            switch result {
-            case .success(let frame): image = frame
-            case .failure(let error):
-                self.close()
-                Self.report(error)
-                return
-            }
-            window.overlay.setFrozen(image)
-            if let (pid, rect) = self.pendingFinish, pid == id {
-                self.pendingFinish = nil
-                self.finish(display: id, selection: rect)
+        let grab = { [weak self] in
+            guard let self, self.session == current else { return }
+            self.grabber.grabAll(Set(self.overlays.keys)) { [weak self] id, result in
+                guard let self, self.session == current, let window = self.overlays[id] else { return }
+                let image: CGImage
+                switch result {
+                case .success(let frame): image = frame
+                case .failure(let error):
+                    Log.capture.error("grab failed display=\(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    self.close()
+                    Self.report(error)
+                    return
+                }
+                Log.capture.info("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms")
+                window.overlay.setFrozen(image)
+                if let (pid, rect) = self.pendingFinish, pid == id {
+                    self.pendingFinish = nil
+                    self.finish(display: id, selection: rect)
+                }
             }
         }
+        // Klipp's windows are excluded from the frame through the cached list of apps with windows
+        // on screen. A list fetched while Klipp showed nothing lacks Klipp; then grab once the
+        // overlay is on screen, so the fresh list contains it and the overlay stays out of the frame.
+        Log.capture.info("overlays shown in \(elapsedMs(since: self.startedAt), privacy: .public) ms, grab \(self.grabber.listsKlipp ? "now" : "after overlay is visible", privacy: .public)")
+        if grabber.listsKlipp || keyWindow == nil { grab() } else { keyWindow?.onVisible = grab }
     }
 
     private func finish(display id: CGDirectDisplayID, selection: CGRect?) {
-        guard let selection else { close(); return }
+        guard let selection else { Log.capture.notice("cancelled"); close(); return }
         guard let window = overlays[id] else { return }
         guard let image = window.overlay.image else {
             // Mouse released before this screen's frame arrived: finish when it does.
+            Log.capture.info("released before the frame arrived; finishing when it does")
             pendingFinish = (id, selection)
             return
         }
         let pixels = CaptureGeometry.pixelRect(forSelection: selection, screenSize: window.overlay.bounds.size,
                                                imageSize: CGSize(width: image.width, height: image.height))
         let scale = CGFloat(image.width) / window.overlay.bounds.width
-        close()
-        guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
-        CaptureOutput.shared.deliver(cropped, scale: scale)
+        let area = Self.globalRect(selection, on: window.frame)
+        close(captured: true)
+        guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else {
+            Log.capture.error("empty crop selection=\(String(describing: selection), privacy: .public) pixels=\(String(describing: pixels), privacy: .public)")
+            return
+        }
+        // The frontmost window under the middle of the selection (the list runs front to back).
+        let middle = CGPoint(x: selection.midX, y: selection.midY)
+        var source = windowSources[id]?.first { $0.0.contains(middle) }?.1 ?? CaptureSource(app: "")
+        source.area = area
+        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source.app, privacy: .public)")
+        CaptureOutput.shared.deliver(cropped, scale: scale, source: source)
     }
 
-    private func close() {
+    /// `captured`: a selection was taken (not cancelled), so the editor may open for it.
+    /// `restoreFocus`: false when the close comes from another app being activated.
+    private func close(captured: Bool = false, restoreFocus: Bool = true) {
         session += 1
-        overlays.values.forEach { $0.orderOut(nil) }
+        // close(), not orderOut(): AppKit keeps ordered-out windows in its window list, and each
+        // overlay holds a full display frame (about 60 MB on a 5K screen).
+        overlays.values.forEach { $0.overlay.releaseFrame(); $0.close() }
         overlays.removeAll()
         pendingFinish = nil
+        if cursorHidden {
+            NSCursor.unhide()
+            cursorHidden = false
+        }
+        // Hand the focus back, unless this capture opens the editor (the setting). An editor window
+        // that was merely open in the background must not stay in front: Klipp took the focus only
+        // for the capture.
+        if let app = previousApp {
+            previousApp = nil
+            let opensEditor = captured && CaptureSettings.openEditorAfterCapture
+            if restoreFocus && !opensEditor {
+                Log.capture.info("focus back to \(app.localizedName ?? "?", privacy: .public)")
+                // All its windows, not only the key one: Klipp's activation raised every Klipp window
+                // (an editor open in the background), which must not stay above this app's windows.
+                app.activate(options: [.activateAllWindows])
+            }
+        }
     }
 
     private static func report(_ error: Error) {
         let alert = NSAlert()
         alert.messageText = "Klipp could not capture the screen"
         alert.informativeText = error.localizedDescription
-        NSApp.activate()
+        AppActivation.bringToFront()
         alert.runModal()
     }
 
     /// Normal app windows on screen, front to back, in CoreGraphics global coordinates.
-    private static func onScreenWindowFrames() -> [CGRect] {
+    /// A selection in overlay coordinates (top-left of `screenFrame`) in global top-left points.
+    private static func globalRect(_ local: CGRect, on screenFrame: CGRect) -> CGRect {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return local.offsetBy(dx: screenFrame.minX, dy: primaryHeight - screenFrame.maxY)
+    }
+
+    /// Takes the same area again, without the overlay: for before/after shots framed identically.
+    func recapture(_ area: CGRect) {
+        guard !isCapturing, CGPreflightScreenCaptureAccess() else { return }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let middle = CGPoint(x: area.midX, y: area.midY)
+        guard let screen = NSScreen.screens.first(where: {
+            $0.frame.offsetBy(dx: 0, dy: primaryHeight - $0.frame.maxY - $0.frame.minY).contains(middle)
+        }), let id = screen.displayID else {
+            Log.capture.error("recapture: no screen shows \(String(describing: area), privacy: .public)")
+            return
+        }
+        let local = CaptureGeometry.localRect(fromGlobalTopLeft: area, screenFrame: screen.frame, primaryScreenHeight: primaryHeight)
+        var source = Self.onScreenWindows().first { $0.frame.contains(middle) }?.source ?? CaptureSource(app: "")
+        source.area = area
+        Log.capture.notice("recapture \(String(describing: area), privacy: .public) display=\(id, privacy: .public)")
+        grabber.grabAll([id]) { _, result in
+            guard case .success(let image) = result else { return }
+            let pixels = CaptureGeometry.pixelRect(forSelection: local, screenSize: screen.frame.size,
+                                                   imageSize: CGSize(width: image.width, height: image.height))
+            guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
+            CaptureOutput.shared.deliver(cropped, scale: CGFloat(image.width) / screen.frame.width, source: source)
+        }
+    }
+
+    /// Normal windows of other apps, front to back, with the app and title each belongs to (titles
+    /// are readable with the Screen Recording permission Klipp already has).
+    private static func onScreenWindows() -> [(frame: CGRect, source: CaptureSource)] {
         let me = ProcessInfo.processInfo.processIdentifier
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
+        var apps: [pid_t: NSRunningApplication?] = [:]  // one lookup per app, not per window
         return info.compactMap { w in
             guard (w[kCGWindowLayer as String] as? Int) == 0,
-                  (w[kCGWindowOwnerPID as String] as? pid_t) != me,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
                   let bounds = w[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds),
                   rect.width > 40, rect.height > 40 else { return nil }
-            return rect
+            let owner = w[kCGWindowOwnerName as String] as? String ?? "?"
+            if apps[pid] == nil { apps[pid] = NSRunningApplication(processIdentifier: pid) }
+            let app = apps[pid] ?? nil
+            let source = CaptureSource(app: app?.localizedName ?? owner, bundleID: app?.bundleIdentifier,
+                                       window: w[kCGWindowName as String] as? String)
+            return (rect, source)
         }
     }
 }
@@ -144,7 +259,7 @@ enum CapturePermission {
             alert.addButton(withTitle: "Continue")
             alert.addButton(withTitle: "Cancel")
         }
-        NSApp.activate()
+        AppActivation.bringToFront()
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return false }
         if asked {

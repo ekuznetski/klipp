@@ -11,28 +11,36 @@ final class CaptureOutput {
     static let shared = CaptureOutput()
 
     /// The latest capture, also when autosave is off (then it exists only here, until saved by hand).
-    private(set) var latest: (image: CGImage, scale: CGFloat, record: CaptureRecord?)?
+    /// `id` identifies the capture (not its pixels, which are swapped for a compact copy once encoded).
+    private(set) var latest: (image: CGImage, scale: CGFloat, record: CaptureRecord?, id: Int)?
     private var job: PNGJob?
     private var generation = 0
     private var reportedFolders: Set<URL> = []
 
     private init() { TemporaryExport.removeAll() }
 
-    func deliver(_ image: CGImage, scale: CGFloat) {
+    func deliver(_ image: CGImage, scale: CGFloat, source: CaptureSource? = nil) {
+        Log.clipboard.notice("deliver \(image.width, privacy: .public)x\(image.height, privacy: .public) autosave=\(CaptureSettings.autosave, privacy: .public) editorAfter=\(CaptureSettings.openEditorAfterCapture, privacy: .public)")
         generation += 1
         let gen = generation
         let job = PNGJob(image: image, scale: scale)
         self.job = job
-        latest = (image, scale, nil)
+        latest = (image, scale, nil, gen)
         TemporaryExport.removeAll()
 
         let item = NSPasteboardItem()
         item.setDataProvider(job, forTypes: [.png, .tiff])
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([item])
+        Clipboard.markOwned()
 
-        PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation, onOpen: {},
+        if CaptureSettings.openEditorAfterCapture {
+            EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen)
+        } else {
+            PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
+                                 onOpen: { EditorWindowController.shared.openLatest() },
                                  fileURL: { [weak self] in self?.dragURL() })
+        }
 
         let store = CaptureSettings.autosave ? CaptureStore(folder: CaptureSettings.folder) : nil
         let date = Date()
@@ -40,19 +48,33 @@ final class CaptureOutput {
         // Swift concurrency's cooperative threads.
         DispatchQueue.global(qos: .userInitiated).async {
             let (own, png) = job.wait()
-            let result: Result<CaptureRecord, Error>? = store.map { s in Result { try s.save(png: png, date: date) } }
+            let result: Result<CaptureRecord, Error>? = store.map { s in
+                Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date, source: source) }
+            }
+            if case .success(let record) = result { TextIndex.shared.index(record) }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
                 guard output.generation == gen else { return }
                 // The crop shared the whole display frame's memory; keep only its own pixels.
                 output.latest?.image = own
                 switch result {
-                case .success(let record): output.latest?.record = record
-                case .failure(let error): if let store { output.reportSaveFailure(error, folder: store.folder) }
+                case .success(let record):
+                    Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes")
+                    output.latest?.record = record
+                    EditorWindowController.shared.captureSaved(id: gen, as: record)
+                    HistoryCleaner.run()
+                case .failure(let error):
+                    Log.store.error("save failed: \(error.localizedDescription, privacy: .public)")
+                    if let store { output.reportSaveFailure(error, folder: store.folder) }
                 case nil: break
                 }
             } }
         }
+    }
+
+    /// A deleted capture must not be reopened as "latest".
+    func forget(_ record: CaptureRecord) {
+        if latest?.record?.name == record.name { latest = nil }
     }
 
     /// A file for dragging the preview: the saved PNG, or a temporary copy of the encoded one.
@@ -68,16 +90,18 @@ final class CaptureOutput {
         let alert = NSAlert()
         alert.messageText = "Klipp could not save the screenshot"
         alert.informativeText = "\(folder.path)\n\(error.localizedDescription)\n\nThe screenshot is still on the clipboard."
-        NSApp.activate()
+        AppActivation.bringToFront()
         alert.runModal()
     }
 }
 
-/// Encodes one capture off the main thread, once. Also the clipboard's data provider: an app that
-/// pastes before the encode finishes waits for it; TIFF is made only if an app asks for it.
+/// Prepares one capture off the main thread, once: its own copy of the pixels (the original, kept
+/// for editing) and the finished image with rounded corners, encoded as PNG. Also the clipboard's
+/// data provider: an app that pastes before the encode finishes waits for it; TIFF is made only if
+/// an app asks for it.
 final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
     private let condition = NSCondition()
-    private var result: (own: CGImage, png: Data)?
+    private var result: (own: CGImage, finished: CGImage, png: Data)?
     private let scale: CGFloat
 
     init(image: CGImage, scale: CGFloat) {
@@ -85,26 +109,39 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
         super.init()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let own = Self.copy(image) ?? image
-            let png = Self.bitmap(own, scale: scale).representation(using: .png, properties: [:]) ?? Data()
+            let finished = AnnotationRenderer(scale: Double(scale)).flatten([], original: own) ?? own
+            let start = DispatchTime.now().uptimeNanoseconds
+            let png = Self.encode(finished, scale: scale)
+            Log.clipboard.info("png encoded \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
             condition.lock()
-            result = (own, png)
+            result = (own, finished, png)
             condition.broadcast()
             condition.unlock()
         }
     }
 
     func wait() -> (own: CGImage, png: Data) {
+        let r = waitAll()
+        return (r.own, r.png)
+    }
+
+    private func waitAll() -> (own: CGImage, finished: CGImage, png: Data) {
         condition.lock()
         defer { condition.unlock() }
         while result == nil { condition.wait() }
         return result!
     }
 
+    static func encode(_ image: CGImage, scale: CGFloat) -> Data {
+        bitmap(image, scale: scale).representation(using: .png, properties: [:]) ?? Data()
+    }
+
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        let (own, png) = wait()
+        let (_, finished, png) = waitAll()
+        Log.clipboard.info("paste requested type=\(type.rawValue, privacy: .public)")
         switch type {
         case .png: item.setData(png, forType: .png)
-        case .tiff: if let tiff = Self.bitmap(own, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        case .tiff: if let tiff = Self.bitmap(finished, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }
         default: break
         }
     }

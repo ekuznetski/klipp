@@ -1,4 +1,5 @@
 import AppKit
+import KlippCore
 
 /// Thumbnail shown next to the cursor after a capture. Stays ~5 s, longer while hovered.
 /// Click opens the editor, drag drops the PNG file, the close button dismisses it.
@@ -8,10 +9,10 @@ final class PreviewPanel: NSPanel {
 
     private let preview = PreviewView()
     private var hideTimer: Timer?
-    private static let maxSize = CGSize(width: 240, height: 160)
     private static let visibleSeconds: TimeInterval = 5
 
     private init() {
+        // Non-activating, so dragging the preview into another app does not take focus from it.
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -22,17 +23,16 @@ final class PreviewPanel: NSPanel {
         isReleasedWhenClosed = false
         contentView = preview
         preview.onHover = { [weak self] inside in
-            if inside { self?.hideTimer?.invalidate() } else { self?.scheduleHide() }
+            if inside { self?.hideTimer?.invalidate(); self?.cancelFadeOut() } else { self?.scheduleHide() }
         }
-        preview.onClose = { [weak self] in self?.dismiss() }
+        preview.onClose = { [weak self] in self?.dismiss(animated: true) }
     }
 
     /// `fileURL` provides the file for dragging; it may be filled in later, once saving finishes.
-    func show(image: CGImage, scale: CGFloat, near point: CGPoint, onOpen: @escaping () -> Void,
+    func show(image: CGImage, scale _: CGFloat, near point: CGPoint, onOpen: @escaping () -> Void,
               fileURL: @escaping () -> URL?) {
-        let pointSize = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        let fit = min(1, Self.maxSize.width / pointSize.width, Self.maxSize.height / pointSize.height)
-        let size = CGSize(width: max(48, (pointSize.width * fit).rounded()), height: max(32, (pointSize.height * fit).rounded()))
+        let size = PreviewHover.cardSize
+        Log.preview.info("show \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public)")
         preview.configure(image: image, onOpen: { [weak self] in self?.dismiss(); onOpen() }, fileURL: fileURL)
 
         let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
@@ -43,21 +43,70 @@ final class PreviewPanel: NSPanel {
         origin.x = min(max(origin.x, area.minX), area.maxX - size.width)
         origin.y = min(max(origin.y, area.minY), area.maxY - size.height)
         setFrame(CGRect(origin: origin, size: size), display: true)
+        // Fade and grow in slightly; the clipboard is already filled, this is only the visual.
+        fadeGeneration += 1
+        alphaValue = 0
         orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+        }
+        if let layer = preview.layer {
+            // Scale around the centre (a view's layer is anchored at its corner).
+            let s: CGFloat = 0.94
+            let grow = CABasicAnimation(keyPath: "transform")
+            grow.fromValue = CATransform3DConcat(CATransform3DMakeScale(s, s, 1),
+                                                 CATransform3DMakeTranslation(size.width * (1 - s) / 2, size.height * (1 - s) / 2, 0))
+            grow.duration = 0.15
+            grow.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(grow, forKey: "grow")
+        }
         // A preview that appears under a resting cursor gets no mouseEntered: treat it as hovered.
         if frame.contains(NSEvent.mouseLocation) { hideTimer?.invalidate() } else { scheduleHide() }
     }
 
-    func dismiss() {
+    /// Hides the preview; `animated` fades it out (timeout, close button), otherwise it goes at once
+    /// (click to open the editor).
+    func dismiss(animated: Bool = false) {
+        Log.preview.info("dismiss animated=\(animated, privacy: .public)")
         hideTimer?.invalidate()
-        orderOut(nil)
-        preview.clear()
+        fadeGeneration += 1
+        guard animated, isVisible else {
+            orderOut(nil)
+            preview.clear()
+            return
+        }
+        let generation = fadeGeneration
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.3
+            animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                // A new capture shown meanwhile keeps its preview.
+                guard PreviewPanel.shared.fadeGeneration == generation else { return }
+                PreviewPanel.shared.orderOut(nil)
+                PreviewPanel.shared.preview.clear()
+            }
+        })
+    }
+
+    private var fadeGeneration = 0
+
+    /// The mouse came back while the preview was fading out: keep it.
+    private func cancelFadeOut() {
+        guard isVisible, alphaValue < 1 else { return }
+        fadeGeneration += 1
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.1
+            animator().alphaValue = 1
+        }
     }
 
     private func scheduleHide() {
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: Self.visibleSeconds, repeats: false) { _ in
-            MainActor.assumeIsolated { PreviewPanel.shared.dismiss() }
+            MainActor.assumeIsolated { PreviewPanel.shared.dismiss(animated: true) }
         }
     }
 }
@@ -69,31 +118,58 @@ private final class PreviewView: NSView, NSDraggingSource {
     private var fileURL: (() -> URL?)?
     private var image: CGImage?
     private let imageLayer = CALayer()
+    /// On hover: the image dims and "Edit" says what a click does.
+    private let hoverLayer = CALayer()
+    private let editPill = CALayer()
+    private let editLabel = CATextLayer()
     private let closeButton = NSButton()
     private var mouseDownPoint: CGPoint?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.6).cgColor
-        imageLayer.contentsGravity = .resizeAspectFill
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+        imageLayer.contentsGravity = .resize
         imageLayer.minificationFilter = .trilinear
         layer?.addSublayer(imageLayer)
 
-        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
+        hoverLayer.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        hoverLayer.opacity = 0
+        editLabel.string = "Edit"
+        editLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        editLabel.fontSize = 13
+        editLabel.foregroundColor = NSColor.white.cgColor
+        editLabel.alignmentMode = .center
+        editPill.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        editPill.borderColor = NSColor.white.withAlphaComponent(0.3).cgColor
+        editPill.borderWidth = 0.5
+        editPill.cornerRadius = 13
+        editPill.addSublayer(editLabel)
+        hoverLayer.addSublayer(editPill)
+        layer?.addSublayer(hoverLayer)
+
+        // White cross on a half-dark disc: lighter than a solid white button.
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+                .applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.5)])))
+        closeButton.imagePosition = .imageOnly
+        closeButton.imageScaling = .scaleProportionallyDown
         closeButton.isBordered = false
-        closeButton.contentTintColor = .white
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
         closeButton.isHidden = true
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeButton)
         NSLayoutConstraint.activate([
-            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            // Square, with the same gap above and to the right, so the cross sits centred in its corner.
+            closeButton.widthAnchor.constraint(equalToConstant: 20),
+            closeButton.heightAnchor.constraint(equalToConstant: 20),
+            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
         ])
     }
 
@@ -104,30 +180,76 @@ private final class PreviewView: NSView, NSDraggingSource {
         self.onOpen = onOpen
         self.fileURL = fileURL
         imageLayer.contents = image
+        imageLayer.contentsRect = PreviewHover.fillCrop(imageSize: CGSize(width: image.width, height: image.height),
+                                                        cardSize: PreviewHover.cardSize)
     }
 
     func clear() {
         image = nil
         imageLayer.contents = nil
-        closeButton.isHidden = true
+        setHovered(false, animated: false)
         onOpen = nil
         fileURL = nil
     }
 
     override func layout() {
         super.layout()
-        imageLayer.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // bounds and position, not frame: the frame is meaningless while the layer is zoomed.
+        imageLayer.bounds = bounds
+        imageLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        hoverLayer.frame = bounds
+        let size = CGSize(width: 64, height: 26)
+        editPill.frame = CGRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
+                                width: size.width, height: size.height)
+        // CATextLayer draws its line from the top of its frame: a 17 pt frame 4 pt below the pill's
+        // top centres one 13 pt line.
+        editLabel.frame = CGRect(x: 0, y: 5, width: size.width, height: 17)
+        editLabel.contentsScale = window?.backingScaleFactor ?? 2
+        CATransaction.commit()
+    }
+
+    func setHovered(_ hovered: Bool, animated: Bool = true) {
+        closeButton.isHidden = !hovered
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.15 : 0)
+        CATransaction.setDisableActions(!animated)
+        hoverLayer.opacity = hovered ? 1 : 0
+        CATransaction.commit()
+        // Only the screenshot zooms; the card, border, corners, pill and close button keep their size
+        // (the card layer clips the zoomed image to its rounded corners).
+        let factor = PreviewHover.factor(hovered: hovered, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        if imageLayer.transform.m11 != factor {
+            let to = PreviewHover.transform(factor: factor)
+            if animated {
+                let zoom = CABasicAnimation(keyPath: "transform")
+                zoom.fromValue = imageLayer.presentation()?.transform ?? imageLayer.transform
+                zoom.toValue = to
+                zoom.duration = PreviewHover.duration
+                zoom.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                imageLayer.add(zoom, forKey: "hoverZoom")
+            } else {
+                imageLayer.removeAnimation(forKey: "hoverZoom")
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            imageLayer.transform = to
+            CATransaction.commit()
+        }
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { closeButton.isHidden = false; onHover?(true) }
-    override func mouseExited(with event: NSEvent) { closeButton.isHidden = true; onHover?(false) }
+    override func mouseEntered(with event: NSEvent) { setHovered(true); onHover?(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false); onHover?(false) }
+    // A preview that appears under the cursor gets no mouseEntered; the first move over it counts.
+    override func mouseMoved(with event: NSEvent) { if closeButton.isHidden { setHovered(true) } }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func closeClicked() { onClose?() }
@@ -140,7 +262,10 @@ private final class PreviewView: NSView, NSDraggingSource {
         mouseDownPoint = nil
         guard let url = fileURL?() else { return }
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-        item.setDraggingFrame(bounds, contents: NSImage(cgImage: image, size: bounds.size))
+        let crop = PreviewHover.fillCrop(imageSize: CGSize(width: image.width, height: image.height), cardSize: bounds.size)
+        let shown = image.cropping(to: CGRect(x: crop.minX * CGFloat(image.width), y: crop.minY * CGFloat(image.height),
+                                              width: crop.width * CGFloat(image.width), height: crop.height * CGFloat(image.height)).integral) ?? image
+        item.setDraggingFrame(bounds, contents: NSImage(cgImage: shown, size: bounds.size))
         beginDraggingSession(with: [item], event: event, source: self)
     }
 

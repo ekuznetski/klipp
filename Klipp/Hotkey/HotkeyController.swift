@@ -23,7 +23,7 @@ final class HotkeyController {
     @ObservationIgnored private var tapFailedWhileTrusted = false
     @ObservationIgnored private var recordCallback: (@MainActor (HotkeyRecorder.Outcome) -> Void)?
     @ObservationIgnored private var recordMonitor: Any?
-    @ObservationIgnored private let log = Logger(subsystem: "com.ekuznetski.klipp", category: "hotkey")
+    @ObservationIgnored private let log = Log.hotkey
 
     private static let explainedKey = "accessibilityExplained"
 
@@ -52,7 +52,10 @@ final class HotkeyController {
 
     // MARK: Mode
 
-    private func fire() { onCapture?() }
+    private func fire() {
+        log.notice("hotkey fired mode=\(String(describing: self.mode), privacy: .public)")
+        onCapture?()
+    }
 
     private func applyMode() {
         let trusted = AXIsProcessTrusted()
@@ -60,6 +63,7 @@ final class HotkeyController {
         if trusted, !tapFailedWhileTrusted, tap.start(hotkey: hotkey) {
             carbon.unregister()
             mode = .eventTap
+            log.notice("event tap active hotkey=\(self.hotkey.displayString, privacy: .public)")
             AccessibilityExplanationWindow.shared.close()
             if isRecording { attachRecorder() }
             startPolling()
@@ -70,6 +74,7 @@ final class HotkeyController {
         if trusted { tapFailedWhileTrusted = true }
         if mode == .eventTap { tap.stop() }
         mode = .carbon
+        log.notice("carbon hotkey trusted=\(trusted, privacy: .public) tapFailed=\(self.tapFailedWhileTrusted, privacy: .public)")
         if !isRecording { carbon.register(hotkey) }
         startPolling()
         if !AXIsProcessTrusted(), !UserDefaults.standard.bool(forKey: Self.explainedKey) {
