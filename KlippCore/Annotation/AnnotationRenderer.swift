@@ -302,11 +302,7 @@ public struct AnnotationRenderer: Sendable {
     public func flatten(_ shapes: [Annotation], original: CGImage, crop: CGRect? = nil) -> CGImage? {
         let canvas = canvasRect(imageSize: CGSize(width: original.width, height: original.height),
                                 shapes: shapes, bounds: bounds)
-        var area = canvas
-        if let crop {
-            let r = crop.standardized.integral.intersection(canvas)
-            if r.width >= 1, r.height >= 1 { area = r }
-        }
+        let area = CropGeometry.visibleArea(crop, in: canvas) ?? canvas
         guard let ctx = CGContext(data: nil, width: Int(area.width), height: Int(area.height), bitsPerComponent: 8,
                                   bytesPerRow: 0, space: original.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
