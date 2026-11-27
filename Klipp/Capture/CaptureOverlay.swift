@@ -112,8 +112,9 @@ final class CaptureOverlayView: NSView {
 
         // Dashed guide lines through the cursor across the whole screen: white and black dashes
         // alternate, so they show on any background.
-        for (layer, color, phase) in [(guideShade, NSColor.black.withAlphaComponent(0.6), 4.0),
-                                      (guideLine, NSColor.white.withAlphaComponent(0.9), 0.0)] {
+        // 70% opacity, so they guide without drawing the eye away from the content.
+        for (layer, color, phase) in [(guideShade, NSColor.black.withAlphaComponent(0.42), 4.0),
+                                      (guideLine, NSColor.white.withAlphaComponent(0.7), 0.0)] {
             layer.frame = bounds
             layer.fillColor = nil
             layer.strokeColor = color.cgColor
