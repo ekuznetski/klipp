@@ -33,7 +33,7 @@ final class EditorToolbar: NSView {
     private let tools = NSSegmentedControl()
     private let sizes = NSSegmentedControl(labels: ["S", "M", "L"], trackingMode: .selectOne, target: nil, action: nil)
     private let penStyle = NSPopUpButton()
-    private let strength = NSSlider(value: PenStyle.defaultStrength, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let strength = NSSlider(value: EditorToolbar.savedPenStrength, minValue: 0, maxValue: 1, target: nil, action: nil)
     private var swatches: [NSButton] = []
     private var customSwatch = NSButton()
     private let moreColors = NSButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More colours")!,
@@ -94,6 +94,7 @@ final class EditorToolbar: NSView {
         sizes.toolTip = "Line width and text size"
 
         penStyle.addItems(withTitles: ["Smooth", "Ink", "Even"])
+        penStyle.selectItem(at: PenStyle.allCases.firstIndex(of: Self.savedPenStyle) ?? 0)
         penStyle.target = self
         penStyle.action = #selector(penStyleChanged)
         strength.target = self
@@ -232,6 +233,18 @@ final class EditorToolbar: NSView {
     static var savedArrowStyle: ArrowStyle {
         get { UserDefaults.standard.string(forKey: "arrowStyle").flatMap(ArrowStyle.init(rawValue:)) ?? .classic }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "arrowStyle") }
+    }
+
+    /// The pen style new strokes get, kept between launches.
+    static var savedPenStyle: PenStyle {
+        get { UserDefaults.standard.string(forKey: "penStyle").flatMap(PenStyle.init(rawValue:)) ?? .smooth }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "penStyle") }
+    }
+
+    /// The pen smoothing strength, kept between launches.
+    static var savedPenStrength: Double {
+        get { UserDefaults.standard.object(forKey: "penStrength") as? Double ?? PenStyle.defaultStrength }
+        set { UserDefaults.standard.set(newValue, forKey: "penStrength") }
     }
 
     /// The hide mode new hide shapes get, kept between launches.
@@ -382,8 +395,15 @@ final class EditorToolbar: NSView {
     }
 
     @objc private func sizeChanged() { onSize?(SizeLevel.allCases[sizes.selectedSegment]) }
-    @objc private func penStyleChanged() { onPenStyle?(PenStyle.allCases[penStyle.indexOfSelectedItem]) }
-    @objc private func strengthChanged() { onPenStrength?(strength.doubleValue) }
+    @objc private func penStyleChanged() {
+        let style = PenStyle.allCases[penStyle.indexOfSelectedItem]
+        Self.savedPenStyle = style
+        onPenStyle?(style)
+    }
+    @objc private func strengthChanged() {
+        Self.savedPenStrength = strength.doubleValue
+        onPenStrength?(strength.doubleValue)
+    }
     @objc private func copyClicked() { onCopy?() }
     @objc private func copyTextClicked() { onCopyText?() }
     @objc private func redactChanged() {

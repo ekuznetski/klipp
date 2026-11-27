@@ -264,6 +264,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onSize = { [weak canvas] s in canvas?.apply(size: s) }
         toolbar.onPenStyle = { [weak canvas] s in canvas?.penStyle = s }
         canvas.arrowStyle = EditorToolbar.savedArrowStyle
+        canvas.penStyle = EditorToolbar.savedPenStyle
+        canvas.penStrength = EditorToolbar.savedPenStrength
         canvas.redactMode = EditorToolbar.savedRedactMode
         toolbar.onArrowStyle = { [weak canvas] s in canvas?.apply(arrowStyle: s) }
         toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }
