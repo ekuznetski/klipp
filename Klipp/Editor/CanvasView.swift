@@ -23,7 +23,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private enum Drag {
         case creating(UUID, start: CGPoint)
-        case moving(UUID, last: CGPoint)
+        case moving(last: CGPoint)
+        case marquee(start: CGPoint, current: CGPoint, base: Set<UUID>)
         case handle(UUID, Handle, anchor: CGPoint)
     }
     private enum Handle { case arrowStart, arrowEnd, corner(Int) }
@@ -105,21 +106,34 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
         }
-        if let selected = model.selected, selected.id != editingTextID { drawSelection(selected, in: ctx) }
+        for a in model.selectedShapes where a.id != editingTextID { drawSelection(a, withHandles: model.selection.count == 1, in: ctx) }
+        if case .marquee(let start, let current, _)? = drag {
+            let lw = pixelsPerScreenPoint
+            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            ctx.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor)
+            ctx.setLineWidth(lw)
+            let r = Self.rect(start, current)
+            ctx.fill(r)
+            ctx.stroke(r)
+        }
+    }
+
+    private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+        CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
     }
 
     /// Image pixels per on-screen point at the current zoom.
     private var pixelsPerScreenPoint: CGFloat { renderer.scale / max(enclosingScrollView?.magnification ?? 1, 0.01) }
     private var handleSize: CGFloat { 9 * pixelsPerScreenPoint }
 
-    private func drawSelection(_ a: Annotation, in ctx: CGContext) {
+    private func drawSelection(_ a: Annotation, withHandles: Bool, in ctx: CGContext) {
         let lw = pixelsPerScreenPoint
         ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
         ctx.setLineWidth(lw)
         ctx.setLineDash(phase: 0, lengths: [4 * lw, 3 * lw])
         ctx.stroke(cachedBounds(a).insetBy(dx: -2 * lw, dy: -2 * lw))
         ctx.setLineDash(phase: 0, lengths: [])
-        for p in handles(a).map(\.point) {
+        for p in (withHandles ? handles(a) : []).map(\.point) {
             let r = CGRect(x: p.x - handleSize / 2, y: p.y - handleSize / 2, width: handleSize, height: handleSize)
             ctx.setFillColor(NSColor.white.cgColor)
             ctx.fillEllipse(in: r)
@@ -139,7 +153,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     /// Marks the area a shape covers (before and after a change) for redraw.
-    private func invalidate(_ ids: [UUID?], extra: [Annotation] = []) {
+    private func invalidate<S: Sequence>(_ ids: S, extra: [Annotation] = []) where S.Element == UUID? {
         let pad = handleSize * 2
         for a in model.shapes.filter({ ids.contains($0.id) }) + extra {
             setNeedsDisplay(cachedBounds(a).insetBy(dx: -pad, dy: -pad))
@@ -170,15 +184,27 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             drag = .handle(selected.id, h.handle, anchor: Self.anchor(selected, for: h.handle))
             return
         }
+        let shift = event.modifierFlags.contains(.shift)
         if let hit = model.shape(at: p, renderer: renderer) {
-            select(hit.id)
+            if shift {
+                setSelection(model.selection.symmetricDifference([hit.id]))
+                return
+            }
+            if !model.selection.contains(hit.id) { setSelection([hit.id]) }
             if event.clickCount == 2, case .text = hit.kind { beginTextEdit(hit); return }
-            drag = .moving(hit.id, last: p)
+            drag = .moving(last: p)
             return
         }
-        select(nil)
+        if tool == .select {
+            let base = shift ? model.selection : []
+            setSelection(base)
+            drag = .marquee(start: p, current: p, base: base)
+            return
+        }
+        setSelection([])
         let kind: Annotation.Kind
         switch tool {
+        case .select: return
         case .arrow: kind = .arrow(from: p, to: p)
         case .pen: kind = .pen(points: [p], style: penStyle, strength: penStrength,
                                penVersion: AnnotationDocument.currentPenVersion)
@@ -223,9 +249,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case .text: break
                 }
             }
-        case .moving(let id, let last)?:
-            change(id, live: true) { $0 = $0.moved(by: CGVector(dx: p.x - last.x, dy: p.y - last.y)) }
-            drag = .moving(id, last: p)
+        case .moving(let last)?:
+            let moved = model.selectedShapes
+            let d = CGVector(dx: p.x - last.x, dy: p.y - last.y)
+            let ids = model.selection
+            model.preview { shapes in
+                for i in shapes.indices where ids.contains(shapes[i].id) { shapes[i] = shapes[i].moved(by: d) }
+            }
+            invalidate(moved.map { Optional($0.id) }, extra: moved)
+            drag = .moving(last: p)
+        case .marquee(let start, let current, let base)?:
+            setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
+            drag = .marquee(start: start, current: p, base: base)
+            setSelection(base.union(model.shapes(in: Self.rect(start, p), renderer: renderer)))
+            setNeedsDisplay(Self.rect(start, p).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
         case .handle(let id, let handle, let anchor)?:
             // The fixed point is taken at mouse-down, so dragging past the opposite corner flips the
             // shape instead of collapsing it.
@@ -247,9 +284,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         // No drag: a selection click, or a text click whose edit owns its own undo step.
         guard drag != nil else { return }
         defer { drag = nil }
+        if case .marquee(let start, let current, _)? = drag {
+            setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
+            return
+        }
         if case .creating(let id, _)? = drag, let a = model.shapes.first(where: { $0.id == id }), isDegenerate(a) {
             model.cancelLive()
-            invalidate([], extra: [a])
+            invalidate([UUID?](), extra: [a])
         }
         model.endLive()
         if case .creating(let id, _)? = drag { invalidate([id]) }
@@ -281,45 +322,66 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     // MARK: Selection and style
 
-    private func select(_ id: UUID?) {
-        guard model.selectedID != id else { return }
-        let old = model.selectedID
-        model.selectedID = id
-        invalidate([old, id])
+    private func setSelection(_ ids: Set<UUID>) {
+        guard model.selection != ids else { return }
+        let changed = model.selection.symmetricDifference(ids)
+        model.selection = ids
+        invalidate(changed.map { Optional($0) })
+        // Handles appear or disappear on the remaining shapes when the count crosses one.
+        invalidate(ids.map { Optional($0) })
         selectionChanged()
     }
 
+    private func select(_ id: UUID?) { setSelection(id.map { [$0] } ?? []) }
+
     private func selectionChanged() { onSelectionChange?(model.selected) }
 
-    /// Toolbar colour/size: the selected shape changes too.
+    /// Toolbar colour/size: the selected shapes change too.
     func apply(color: RGBA? = nil, size: SizeLevel? = nil) {
         if let color { self.color = color }
         if let size { self.size = size }
-        guard let id = model.selectedID else { return }
-        change(id, live: false) { a in
+        guard !model.selection.isEmpty else { return }
+        let before = model.selectedShapes
+        model.updateSelection { a in
             if let color { a.color = color }
             if let size { a.size = size }
         }
+        invalidate(before.map { Optional($0.id) }, extra: before)
         onChange?()
     }
 
     func deleteSelection() {
-        guard let a = model.selected else { return }
-        model.delete(a.id)
-        invalidate([], extra: [a])
+        let gone = model.selectedShapes
+        guard !gone.isEmpty else { return }
+        model.delete(model.selection)
+        invalidate([UUID?](), extra: gone)
         selectionChanged()
         onChange?()
+    }
+
+    /// Removes every annotation (one undo step).
+    func clearAll() {
+        commitText()
+        guard !model.shapes.isEmpty else { return }
+        model.clearAll()
+        needsDisplay = true
+        selectionChanged()
+        onChange?()
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        setSelection(Set(model.shapes.map(\.id)))
     }
 
     // MARK: Keyboard and menu actions
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53: if model.selectedID != nil { select(nil) } else { onClose?() }
+        case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
         case 51, 117: deleteSelection()
         default:
             // Physical keys, so the shortcuts work in any keyboard layout (letters differ in Russian).
-            let tools: [UInt16: Tool] = [0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate]
+            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate]
             if event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let t = tools[event.keyCode] {
                 onToolKey?(t)
             } else {
@@ -340,7 +402,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(undo(_:)): return model.canUndo
         case #selector(redo(_:)): return model.canRedo
-        case #selector(delete(_:)): return model.selectedID != nil
+        case #selector(delete(_:)): return !model.selection.isEmpty
         default: return true
         }
     }

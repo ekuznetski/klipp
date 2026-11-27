@@ -17,7 +17,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Capture", action: #selector(startCapture), keyEquivalent: "")
         menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "")
         menu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
@@ -25,12 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         MainMenu.install()
+        AppIcon.install()
         HotkeyController.shared.start(onCapture: { [weak self] in self?.capture.start() })
-    }
-
-    @objc private func startCapture() {
-        // Let the menu close first, otherwise it would be in the frozen frame.
-        DispatchQueue.main.async { self.capture.start() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

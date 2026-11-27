@@ -7,7 +7,8 @@ public struct EditorModel: Sendable {
     public private(set) var shapes: [Annotation] { didSet { if shapes != oldValue { revision += 1 } } }
     /// Changes whenever the shapes change (not on selection): the editor saves only when it moved.
     public private(set) var revision = 0
-    public var selectedID: UUID?
+    /// Selected shapes; several with the select tool (marquee or Shift-click).
+    public var selection: Set<UUID> = []
     private var undoStack: [[Annotation]] = []
     private var redoStack: [[Annotation]] = []
     /// Shapes at the start of a live change, so the whole drag undoes as one step.
@@ -17,7 +18,9 @@ public struct EditorModel: Sendable {
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
-    public var selected: Annotation? { shapes.first { $0.id == selectedID } }
+    /// The selected shape when exactly one is selected (handles and toolbar style follow it).
+    public var selected: Annotation? { selection.count == 1 ? shapes.first { selection.contains($0.id) } : nil }
+    public var selectedShapes: [Annotation] { shapes.filter { selection.contains($0.id) } }
 
     /// Applies a change as one undo step.
     public mutating func commit(_ change: (inout [Annotation]) -> Void) {
@@ -52,7 +55,7 @@ public struct EditorModel: Sendable {
         guard let start = liveStart else { return }
         liveStart = nil
         shapes = start
-        if selected == nil { selectedID = nil }
+        pruneSelection()
     }
 
     public mutating func undo() {
@@ -60,7 +63,7 @@ public struct EditorModel: Sendable {
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(shapes)
         shapes = previous
-        if selected == nil { selectedID = nil }
+        pruneSelection()
     }
 
     public mutating func redo() {
@@ -68,7 +71,7 @@ public struct EditorModel: Sendable {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(shapes)
         shapes = next
-        if selected == nil { selectedID = nil }
+        pruneSelection()
     }
 
     /// Topmost shape under `p`.
@@ -83,8 +86,34 @@ public struct EditorModel: Sendable {
         }
     }
 
-    public mutating func delete(_ id: UUID) {
-        commit { $0.removeAll { $0.id == id } }
-        if selectedID == id { selectedID = nil }
+    public mutating func delete(_ ids: Set<UUID>) {
+        commit { $0.removeAll { ids.contains($0.id) } }
+        pruneSelection()
+    }
+
+    public mutating func delete(_ id: UUID) { delete([id]) }
+
+    /// Removes every annotation, as one undo step.
+    public mutating func clearAll() {
+        commit { $0.removeAll() }
+        selection = []
+    }
+
+    /// Changes every selected shape as one undo step.
+    public mutating func updateSelection(_ change: (inout Annotation) -> Void) {
+        let ids = selection
+        commit { shapes in
+            for i in shapes.indices where ids.contains(shapes[i].id) { change(&shapes[i]) }
+        }
+    }
+
+    /// Shapes whose area touches `rect` (marquee selection).
+    public func shapes(in rect: CGRect, renderer: AnnotationRenderer) -> Set<UUID> {
+        Set(shapes.filter { renderer.bounds($0).intersects(rect) }.map(\.id))
+    }
+
+    private mutating func pruneSelection() {
+        let ids = Set(shapes.map(\.id))
+        selection = selection.intersection(ids)
     }
 }

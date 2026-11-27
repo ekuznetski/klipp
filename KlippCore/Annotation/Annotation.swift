@@ -22,7 +22,7 @@ public enum SizeLevel: String, Codable, CaseIterable, Sendable {
     public var fontSize: CGFloat { switch self { case .small: 14; case .medium: 20; case .large: 30 } }
 }
 
-public enum Tool: String, Codable, CaseIterable, Sendable { case arrow, pen, rectangle, text, pixelate }
+public enum Tool: String, Codable, CaseIterable, Sendable { case select, arrow, pen, rectangle, text, pixelate }
 
 public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: Codable, Equatable, Sendable {

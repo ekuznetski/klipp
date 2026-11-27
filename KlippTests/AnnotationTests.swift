@@ -108,9 +108,9 @@ struct AnnotationTests {
         var model = EditorModel()
         let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
         model.commit { $0.append(a) }
-        model.selectedID = a.id
+        model.selection = [a.id]
         model.delete(a.id)
-        #expect(model.selectedID == nil && model.shapes.isEmpty)
+        #expect(model.selection.isEmpty && model.shapes.isEmpty)
         model.undo()
         model.commit { $0.append(a.moved(by: CGVector(dx: 1, dy: 1))) }
         #expect(!model.canRedo)
@@ -121,7 +121,7 @@ struct AnnotationTests {
         let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
         model.commit { $0.append(a) }
         let r = model.revision
-        model.selectedID = a.id
+        model.selection = [a.id]
         #expect(model.revision == r)
         model.update(a.id) { $0.size = .large }
         #expect(model.revision > r)
@@ -131,8 +131,35 @@ struct AnnotationTests {
         var model = EditorModel()
         let a = Annotation(kind: .text(origin: .zero, string: ""), color: red, size: .small)
         model.preview { $0.append(a) }
-        model.selectedID = a.id
+        model.selection = [a.id]
         model.cancelLive()
-        #expect(model.shapes.isEmpty && !model.canUndo && model.selectedID == nil)
+        #expect(model.shapes.isEmpty && !model.canUndo && model.selection.isEmpty)
+    }
+
+    @Test func marqueeSelectsTouchedShapesAndGroupEditsAreOneStep() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        let b = Annotation(kind: .rectangle(CGRect(x: 50, y: 50, width: 10, height: 10)), color: red, size: .small)
+        let c = Annotation(kind: .rectangle(CGRect(x: 200, y: 200, width: 10, height: 10)), color: red, size: .small)
+        model.commit { $0 += [a, b, c] }
+        model.selection = model.shapes(in: CGRect(x: -5, y: -5, width: 70, height: 70), renderer: renderer)
+        #expect(model.selection == [a.id, b.id])
+        #expect(model.selected == nil, "no single selection for handles")
+        model.updateSelection { $0.color = RGBA(0, 0, 1) }
+        #expect(model.shapes.filter { $0.color == RGBA(0, 0, 1) }.count == 2)
+        model.undo()
+        #expect(model.shapes.allSatisfy { $0.color == red })
+        model.delete(model.selection)
+        #expect(model.shapes.map(\.id) == [c.id] && model.selection.isEmpty)
+    }
+
+    @Test func clearAllIsOneUndoStep() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        model.commit { $0 += [a, a.moved(by: CGVector(dx: 5, dy: 5))] }
+        model.clearAll()
+        #expect(model.shapes.isEmpty)
+        model.undo()
+        #expect(model.shapes.count == 2)
     }
 }

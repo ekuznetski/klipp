@@ -83,12 +83,15 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         guard let canvas else { return }
         canvas.load(original: original, document: document)
         savedRevision = canvas.model.revision
+        toolbar?.setHistory(canUndo: false, canRedo: false)
         window?.contentView?.layoutSubtreeIfNeeded()
         fit()
         window?.makeFirstResponder(canvas)
     }
 
     private func showWindow() {
+        // While the editor is open Klipp is a regular app: Dock icon, Cmd+Tab, its own menu bar.
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if window == nil {
             build()
             history?.reload()
@@ -116,7 +119,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!.makeImage()!
         let canvas = CanvasView(original: blank, document: AnnotationDocument(scale: 1))
-        let scroll = NSScrollView()
+        let scroll = ZoomingScrollView()
+        scroll.onZoom = { [weak canvas, weak self] in
+            canvas?.zoomChanged()
+            if let m = self?.scrollView?.magnification { self?.toolbar?.setZoom(m) }
+        }
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.allowsMagnification = true
@@ -127,8 +134,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scroll.documentView = canvas.container
         NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
                                                queue: .main) { [weak canvas] _ in
-            MainActor.assumeIsolated { canvas?.zoomChanged() }
+            MainActor.assumeIsolated {
+                canvas?.zoomChanged()
+                EditorWindowController.shared.toolbar?.setZoom(scroll.magnification)
+            }
         }
+
 
         let toolbar = EditorToolbar()
         let history = HistorySidebar()
@@ -141,8 +152,22 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onPenStyle = { [weak canvas] s in canvas?.penStyle = s }
         toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
+        toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
+        toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
+        toolbar.onClear = { [weak canvas] in canvas?.clearAll() }
+        toolbar.onZoom = { [weak self] action in
+            switch action {
+            case .zoomIn: self?.zoomIn(nil)
+            case .zoomOut: self?.zoomOut(nil)
+            case .fit: self?.fit()
+            case .actual: self?.zoomToActualSize(nil)
+            }
+        }
         canvas.onToolKey = { [weak toolbar, weak canvas] t in toolbar?.selectTool(t); canvas?.tool = t }
-        canvas.onChange = { [weak self] in self?.scheduleSave() }
+        canvas.onChange = { [weak self, weak toolbar, weak canvas] in
+            if let model = canvas?.model { toolbar?.setHistory(canUndo: model.canUndo, canRedo: model.canRedo) }
+            self?.scheduleSave()
+        }
         canvas.onSelectionChange = { [weak toolbar] a in if let a { toolbar?.show(color: a.color, size: a.size) } }
         canvas.onCopy = { [weak self] in self?.copyFlattened() }
         canvas.onClose = { [weak w] in w?.performClose(nil) }
@@ -183,8 +208,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func setMagnification(_ m: CGFloat) {
-        scrollView?.magnification = m
+        guard let scrollView else { return }
+        let clamped = min(max(m, scrollView.minMagnification), scrollView.maxMagnification)
+        // Zoom around the visible centre, so the area being looked at stays in view.
+        let visible = scrollView.contentView.bounds
+        scrollView.setMagnification(clamped, centeredAt: CGPoint(x: visible.midX, y: visible.midY))
         canvas?.zoomChanged()
+        toolbar?.setZoom(clamped)
     }
 
     @objc func zoomIn(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 1.25) }
@@ -310,6 +340,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar = nil
         history = nil
         record = nil
+        NSApp.setActivationPolicy(.accessory)
     }
 
     // MARK: Files
@@ -331,6 +362,27 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let dpi = props[kCGImagePropertyDPIWidth] as? Double, dpi > 0 else { return 2 }
         return max(1, (dpi / 72).rounded())
+    }
+}
+
+/// Pinch zooms (built in); Cmd+scroll zooms around the pointer, plain scroll scrolls.
+private final class ZoomingScrollView: NSScrollView {
+    var onZoom: (() -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.contains(.command), event.scrollingDeltaY != 0 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let factor = pow(1.01, event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 8))
+        let m = min(max(magnification * factor, minMagnification), maxMagnification)
+        setMagnification(m, centeredAt: contentView.convert(event.locationInWindow, from: nil))
+        onZoom?()
+    }
+
+    override func magnify(with event: NSEvent) {
+        super.magnify(with: event)
+        onZoom?()
     }
 }
 

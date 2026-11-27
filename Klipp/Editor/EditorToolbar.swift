@@ -10,6 +10,16 @@ final class EditorToolbar: NSView {
     var onPenStyle: ((PenStyle) -> Void)?
     var onPenStrength: ((Double) -> Void)?
     var onCopy: (() -> Void)?
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
+    var onClear: (() -> Void)?
+    var onZoom: ((ZoomAction) -> Void)?
+
+    enum ZoomAction { case zoomIn, zoomOut, fit, actual }
+
+    private let undoButton = EditorToolbar.iconButton("arrow.uturn.backward", "Undo (Cmd+Z)")
+    private let redoButton = EditorToolbar.iconButton("arrow.uturn.forward", "Redo (Shift+Cmd+Z)")
+    private let zoomLabel = NSButton(title: "100%", target: nil, action: nil)
 
     private let tools = NSSegmentedControl()
     private let sizes = NSSegmentedControl(labels: ["S", "M", "L"], trackingMode: .selectOne, target: nil, action: nil)
@@ -19,9 +29,10 @@ final class EditorToolbar: NSView {
     private let penGroup = NSStackView()
 
     private static let toolList: [(Tool, String, String)] = [
+        (.select, "cursorarrow", "Select, drag to select several (V)"),
         (.arrow, "arrow.up.right", "Arrow (A)"), (.pen, "pencil.tip", "Pen (P)"),
         (.rectangle, "rectangle", "Rectangle (R)"), (.text, "textformat", "Text (T)"),
-        (.pixelate, "square.grid.3x3.fill", "Pixelate (B)"),
+        (.pixelate, "checkerboard.rectangle", "Pixelate (B)"),
     ]
 
     override init(frame: CGRect) {
@@ -33,7 +44,7 @@ final class EditorToolbar: NSView {
             tools.setToolTip(t.2, forSegment: i)
             tools.setWidth(34, forSegment: i)
         }
-        tools.selectedSegment = 0
+        tools.selectedSegment = 1
         tools.target = self
         tools.action = #selector(toolChanged)
 
@@ -68,12 +79,33 @@ final class EditorToolbar: NSView {
 
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
         copy.toolTip = "Copy the image with annotations (Cmd+C)"
+        undoButton.target = self; undoButton.action = #selector(undoClicked)
+        redoButton.target = self; redoButton.action = #selector(redoClicked)
+        let clear = Self.iconButton("trash", "Remove all annotations")
+        clear.target = self; clear.action = #selector(clearClicked)
+        let history = NSStackView(views: [undoButton, redoButton, clear])
+        history.spacing = 4
+
+        let zoomOut = Self.iconButton("minus.magnifyingglass", "Zoom out (Cmd+-)")
+        zoomOut.target = self; zoomOut.action = #selector(zoomOutClicked)
+        let zoomIn = Self.iconButton("plus.magnifyingglass", "Zoom in (Cmd+=)")
+        zoomIn.target = self; zoomIn.action = #selector(zoomInClicked)
+        zoomLabel.bezelStyle = .inline
+        zoomLabel.toolTip = "Actual size (Cmd+0)"
+        zoomLabel.target = self; zoomLabel.action = #selector(actualClicked)
+        zoomLabel.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        let fit = NSButton(title: "Fit", target: self, action: #selector(fitClicked))
+        fit.bezelStyle = .inline
+        fit.toolTip = "Zoom to fit (Cmd+9)"
+        let zoom = NSStackView(views: [zoomOut, zoomLabel, zoomIn, fit])
+        zoom.spacing = 4
+        setHistory(canUndo: false, canRedo: false)
 
         let colors = NSStackView(views: swatches)
         colors.spacing = 6
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let row = NSStackView(views: [tools, colors, sizes, penGroup, spacer, copy])
+        let row = NSStackView(views: [tools, colors, sizes, penGroup, history, spacer, zoom, copy])
         row.spacing = 16
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -86,6 +118,20 @@ final class EditorToolbar: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    private static func iconButton(_ symbol: String, _ tip: String) -> NSButton {
+        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip)!, target: nil, action: nil)
+        b.bezelStyle = .texturedRounded
+        b.toolTip = tip
+        return b
+    }
+
+    func setHistory(canUndo: Bool, canRedo: Bool) {
+        undoButton.isEnabled = canUndo
+        redoButton.isEnabled = canRedo
+    }
+
+    func setZoom(_ magnification: CGFloat) { zoomLabel.title = "\(Int((magnification * 100).rounded()))%" }
 
     func selectTool(_ t: Tool) {
         tools.selectedSegment = Self.toolList.firstIndex { $0.0 == t } ?? 0
@@ -120,4 +166,11 @@ final class EditorToolbar: NSView {
     @objc private func penStyleChanged() { onPenStyle?(PenStyle.allCases[penStyle.indexOfSelectedItem]) }
     @objc private func strengthChanged() { onPenStrength?(strength.doubleValue) }
     @objc private func copyClicked() { onCopy?() }
+    @objc private func undoClicked() { onUndo?() }
+    @objc private func redoClicked() { onRedo?() }
+    @objc private func clearClicked() { onClear?() }
+    @objc private func zoomInClicked() { onZoom?(.zoomIn) }
+    @objc private func zoomOutClicked() { onZoom?(.zoomOut) }
+    @objc private func fitClicked() { onZoom?(.fit) }
+    @objc private func actualClicked() { onZoom?(.actual) }
 }
