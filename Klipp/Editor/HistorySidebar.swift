@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import KlippCore
+import QuickLookUI
 
 /// Thumbnails of the history, newest first. Click opens; Cmd- or Shift-click selects several to copy,
 /// drag or delete together; the right-click menu has the rest. Delete moves to the Trash.
@@ -38,6 +39,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             guard let self, !self.selectedRecords.isEmpty else { return }
             self.onDelete?(self.selectedRecords)
         }
+        table.previewURLs = { [weak self] in self?.selectedRecords.map(\.pngURL) ?? [] }
         table.onCopy = { [weak self] in
             guard let self, !self.selectedRecords.isEmpty else { return }
             self.onCopy?(self.selectedRecords)
@@ -171,6 +173,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         // One row opens it; growing the selection with Cmd or Shift keeps the open screenshot.
+        if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible { QLPreviewPanel.shared().reloadData() }
         guard !suppressSelection, table.selectedRowIndexes.count == 1, let record = record(at: table.selectedRow) else { return }
         onSelect?(record)
     }
@@ -274,13 +277,37 @@ private final class ThumbnailCell: NSView {
     required init?(coder: NSCoder) { nil }
 }
 
-private final class DeletableTable: NSTableView {
+private final class DeletableTable: NSTableView, @MainActor QLPreviewPanelDataSource {
     var onDelete: (() -> Void)?
     var onCopy: (() -> Void)?
+    /// The files Space shows in Quick Look: the selected screenshots.
+    var previewURLs: (() -> [URL])?
+    private var previewing: [URL] = []
+
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 51 || event.keyCode == 117 { onDelete?() } else { super.keyDown(with: event) }
+        switch event.keyCode {
+        case 51, 117: onDelete?()
+        case 49:  // Space: a large preview without opening the editor, as in Finder
+            let panel = QLPreviewPanel.shared()!
+            if panel.isVisible { panel.orderOut(nil) } else { panel.makeKeyAndOrderFront(nil) }
+        default: super.keyDown(with: event)
+        }
     }
     @objc func copy(_ sender: Any?) { onCopy?() }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+    // Quick Look calls these on the main thread, but they are not marked as such.
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { MainActor.assumeIsolated { panel.dataSource = self } }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = nil }
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        previewing = previewURLs?() ?? []
+        return previewing.count
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        previewing.indices.contains(index) ? previewing[index] as NSURL : nil
+    }
 }
 
 /// A menu item's action as a closure; the item keeps it alive through `representedObject`.

@@ -46,7 +46,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         if let newest = store.list().first { open(newest) } else { showWindow() }
     }
 
-    func open(_ record: CaptureRecord) {
+    /// `keepFocus`: opened from the navigator, which keeps the keyboard (arrows, Space, Delete, Cmd+C).
+    func open(_ record: CaptureRecord, keepFocus: Bool = false) {
         Log.editor.notice("open \(record.name, privacy: .public)")
         leaveCurrent()
         // Quick clicks through the history decode in order; only the last one is shown.
@@ -73,7 +74,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 let editor = EditorWindowController.shared
                 guard editor.openGeneration == generation else { return }
                 editor.record = record
-                editor.show(original: original, document: document)
+                editor.show(original: original, document: document, keepFocus: keepFocus)
                 editor.history?.select(record)
             } }
         }
@@ -97,7 +98,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         flushSave()
     }
 
-    private func show(original: CGImage, document: AnnotationDocument) {
+    private func show(original: CGImage, document: AnnotationDocument, keepFocus: Bool = false) {
         let switching = window?.isVisible == true
         showWindow()
         guard let canvas else { return }
@@ -116,7 +117,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar?.setHistory(canUndo: false, canRedo: false)
         window?.contentView?.layoutSubtreeIfNeeded()
         fit()
-        window?.makeFirstResponder(canvas)
+        if !keepFocus { window?.makeFirstResponder(canvas) }
         // A screenshot opened in the editor is about to be sent somewhere: it goes on the clipboard
         // now, and follows the edits from here on.
         scheduleClipboardUpdate(claim: true, delay: 0.05)
@@ -202,7 +203,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
         let toolbar = EditorToolbar()
         let history = HistorySidebar()
-        history.onSelect = { [weak self] record in self?.open(record) }
+        history.onSelect = { [weak self] record in self?.open(record, keepFocus: true) }
         history.onDelete = { [weak self] records in records.forEach { self?.trash($0) } }
         history.onCopy = { [weak self] records in self?.copy(records) }
         history.onCopyText = { [weak self] record in
