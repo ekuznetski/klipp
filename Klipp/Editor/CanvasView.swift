@@ -8,7 +8,7 @@ import KlippCore
 final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var original: CGImage
     var renderer: AnnotationRenderer
-    var model: EditorModel { didSet { onChange?() } }
+    var model: EditorModel
 
     var tool: Tool = .arrow
     var color: RGBA = RGBA.palette[0]
@@ -24,7 +24,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private enum Drag {
         case creating(UUID, start: CGPoint)
         case moving(UUID, last: CGPoint)
-        case handle(UUID, Handle)
+        case handle(UUID, Handle, anchor: CGPoint)
     }
     private enum Handle { case arrowStart, arrowEnd, corner(Int) }
 
@@ -36,16 +36,38 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         self.original = original
         self.renderer = AnnotationRenderer(scale: document.scale)
         self.model = EditorModel(shapes: document.shapes)
-        super.init(frame: CGRect(x: 0, y: 0, width: original.width, height: original.height))
+        super.init(frame: .zero)
         wantsLayer = true
         background.wantsLayer = true
         background.layer?.contents = original
         background.layer?.contentsGravity = .resize
         background.layer?.magnificationFilter = .nearest
-        background.frame = bounds
         background.autoresizingMask = [.width, .height]
         container.addSubview(background)
         container.addSubview(self)
+        resize()
+    }
+
+    /// Frame in points (pixels / scale), bounds in pixels: drawing code works in image pixels while
+    /// the backing store stays at native resolution instead of four times it.
+    private func resize() {
+        let pixels = CGSize(width: original.width, height: original.height)
+        let points = CGSize(width: pixels.width / renderer.scale, height: pixels.height / renderer.scale)
+        container.setFrameSize(points)
+        background.frame = container.bounds
+        frame = container.bounds
+        setBoundsSize(pixels)
+        boundsCache.removeAll()
+    }
+
+    /// bounds(_:) rebuilds a pen outline, which is costly for long strokes; cached per shape value.
+    private var boundsCache: [UUID: (Annotation, CGRect)] = [:]
+
+    private func cachedBounds(_ a: Annotation) -> CGRect {
+        if let (cached, rect) = boundsCache[a.id], cached == a { return rect }
+        let rect = renderer.bounds(a)
+        boundsCache[a.id] = (a, rect)
+        return rect
     }
 
     /// Scroll view document: the screenshot below (GPU-drawn layer contents) and this view on top.
@@ -59,15 +81,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { false }
 
+    /// Handles and outlines are sized in screen points, so they change with zoom.
+    func zoomChanged() { needsDisplay = true }
+
     func load(original: CGImage, document: AnnotationDocument) {
         commitText()
         self.original = original
         renderer = AnnotationRenderer(scale: document.scale)
         model = EditorModel(shapes: document.shapes)
-        let size = CGSize(width: original.width, height: original.height)
-        container.setFrameSize(size)
-        setFrameSize(size)
-        background.frame = bounds
+        resize()
         background.layer?.contents = original
         selectionChanged()
         needsDisplay = true
@@ -79,21 +101,23 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        for a in model.shapes where a.id != editingTextID && renderer.bounds(a).intersects(dirtyRect) {
+        for a in model.shapes where a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
         }
         if let selected = model.selected, selected.id != editingTextID { drawSelection(selected, in: ctx) }
     }
 
-    private var handleSize: CGFloat { 9 / max(enclosingScrollView?.magnification ?? 1, 0.05) }
+    /// Image pixels per on-screen point at the current zoom.
+    private var pixelsPerScreenPoint: CGFloat { renderer.scale / max(enclosingScrollView?.magnification ?? 1, 0.01) }
+    private var handleSize: CGFloat { 9 * pixelsPerScreenPoint }
 
     private func drawSelection(_ a: Annotation, in ctx: CGContext) {
-        let lw = 1 / max(enclosingScrollView?.magnification ?? 1, 0.05)
+        let lw = pixelsPerScreenPoint
         ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
         ctx.setLineWidth(lw)
         ctx.setLineDash(phase: 0, lengths: [4 * lw, 3 * lw])
-        ctx.stroke(renderer.bounds(a).insetBy(dx: -2 * lw, dy: -2 * lw))
+        ctx.stroke(cachedBounds(a).insetBy(dx: -2 * lw, dy: -2 * lw))
         ctx.setLineDash(phase: 0, lengths: [])
         for p in handles(a).map(\.point) {
             let r = CGRect(x: p.x - handleSize / 2, y: p.y - handleSize / 2, width: handleSize, height: handleSize)
@@ -118,7 +142,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func invalidate(_ ids: [UUID?], extra: [Annotation] = []) {
         let pad = handleSize * 2
         for a in model.shapes.filter({ ids.contains($0.id) }) + extra {
-            setNeedsDisplay(renderer.bounds(a).insetBy(dx: -pad, dy: -pad))
+            setNeedsDisplay(cachedBounds(a).insetBy(dx: -pad, dy: -pad))
         }
     }
 
@@ -143,7 +167,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
         if let selected = model.selected,
            let h = handles(selected).first(where: { hypot($0.point.x - p.x, $0.point.y - p.y) <= handleSize }) {
-            drag = .handle(selected.id, h.handle)
+            drag = .handle(selected.id, h.handle, anchor: Self.anchor(selected, for: h.handle))
             return
         }
         if let hit = model.shape(at: p, renderer: renderer) {
@@ -176,6 +200,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let p = point(event)
         switch drag {
         case .creating(let id, let start)?:
+            if case .pen(let pts, _, _, _)? = model.shapes.first(where: { $0.id == id })?.kind, let last = pts.last,
+               let a = model.shapes.first(where: { $0.id == id }) {
+                // A growing stroke repaints only around its newest segment, not its whole outline.
+                model.preview { shapes in
+                    if let i = shapes.firstIndex(where: { $0.id == id }),
+                       case .pen(var p2, let s, let k, let v) = shapes[i].kind {
+                        p2.append(p); shapes[i].kind = .pen(points: p2, style: s, strength: k, penVersion: v)
+                    }
+                }
+                let pad = renderer.lineWidth(a) * 3 + 4
+                setNeedsDisplay(CGRect(x: min(last.x, p.x), y: min(last.y, p.y), width: abs(p.x - last.x), height: abs(p.y - last.y))
+                    .insetBy(dx: -pad, dy: -pad).insetBy(dx: -40 * renderer.scale, dy: -40 * renderer.scale))
+                return
+            }
             change(id, live: true) { a in
                 switch a.kind {
                 case .arrow: a.kind = .arrow(from: start, to: p)
@@ -188,13 +226,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .moving(let id, let last)?:
             change(id, live: true) { $0 = $0.moved(by: CGVector(dx: p.x - last.x, dy: p.y - last.y)) }
             drag = .moving(id, last: p)
-        case .handle(let id, let handle)?:
+        case .handle(let id, let handle, let anchor)?:
+            // The fixed point is taken at mouse-down, so dragging past the opposite corner flips the
+            // shape instead of collapsing it.
+            let rect = CGRect(x: min(anchor.x, p.x), y: min(anchor.y, p.y), width: abs(p.x - anchor.x), height: abs(p.y - anchor.y))
             change(id, live: true) { a in
                 switch (a.kind, handle) {
-                case (.arrow(_, let to), .arrowStart): a.kind = .arrow(from: p, to: to)
-                case (.arrow(let from, _), .arrowEnd): a.kind = .arrow(from: from, to: p)
-                case (.rectangle(let r), .corner(let i)): a.kind = .rectangle(Self.resize(r, corner: i, to: p))
-                case (.pixelate(let r), .corner(let i)): a.kind = .pixelate(Self.resize(r, corner: i, to: p))
+                case (.arrow, .arrowStart): a.kind = .arrow(from: p, to: anchor)
+                case (.arrow, .arrowEnd): a.kind = .arrow(from: anchor, to: p)
+                case (.rectangle, .corner): a.kind = .rectangle(rect)
+                case (.pixelate, .corner): a.kind = .pixelate(rect)
                 default: break
                 }
             }
@@ -203,6 +244,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     override func mouseUp(with event: NSEvent) {
+        // No drag: a selection click, or a text click whose edit owns its own undo step.
+        guard drag != nil else { return }
         defer { drag = nil }
         if case .creating(let id, _)? = drag, let a = model.shapes.first(where: { $0.id == id }), isDegenerate(a) {
             model.cancelLive()
@@ -223,11 +266,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
     }
 
-    private static func resize(_ r: CGRect, corner: Int, to p: CGPoint) -> CGRect {
-        let s = r.standardized
-        let fixed = [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
-                     CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][corner]
-        return CGRect(x: min(fixed.x, p.x), y: min(fixed.y, p.y), width: abs(p.x - fixed.x), height: abs(p.y - fixed.y))
+    /// The point that stays put while a handle is dragged: the other arrow end or the opposite corner.
+    private static func anchor(_ a: Annotation, for handle: Handle) -> CGPoint {
+        switch (a.kind, handle) {
+        case (.arrow(_, let to), .arrowStart): return to
+        case (.arrow(let from, _), .arrowEnd): return from
+        case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)):
+            let s = r.standardized
+            return [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
+                    CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][i]
+        default: return .zero
+        }
     }
 
     // MARK: Selection and style
@@ -269,9 +318,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case 53: if model.selectedID != nil { select(nil) } else { onClose?() }
         case 51, 117: deleteSelection()
         default:
-            let tools: [String: Tool] = ["a": .arrow, "p": .pen, "r": .rectangle, "t": .text, "b": .pixelate]
-            if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-               let key = event.charactersIgnoringModifiers?.lowercased(), let t = tools[key] {
+            // Physical keys, so the shortcuts work in any keyboard layout (letters differ in Russian).
+            let tools: [UInt16: Tool] = [0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate]
+            if event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let t = tools[event.keyCode] {
                 onToolKey?(t)
             } else {
                 super.keyDown(with: event)
@@ -315,6 +364,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
         tv.isHorizontallyResizable = true
+        tv.isVerticallyResizable = true
+        tv.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.containerSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.delegate = self

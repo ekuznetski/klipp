@@ -62,6 +62,10 @@ struct AnnotationTests {
         let out = renderer.flatten([px], original: stripes)!
         #expect(pixel(out, 0, 0) == pixel(out, 15, 15), "one 16-pixel block (8 pt at 2x) is one colour")
         #expect(pixel(out, 0, 0).r > 40 && pixel(out, 0, 0).r < 215, "stripes averaged, not kept")
+        let partial = Annotation(kind: .pixelate(CGRect(x: 10, y: 10, width: 20, height: 20)), color: red, size: .medium)
+        let cut = renderer.flatten([partial], original: stripes)!
+        #expect(pixel(cut, 29, 29).r > 40 && pixel(cut, 29, 29).r < 215, "covers the whole rect, right and bottom edges too")
+        #expect(pixel(cut, 31, 31) == pixel(stripes, 31, 31), "nothing outside the rect changes")
     }
 
     @Test func hitTestPicksOutlinesNotTheInsideOfHollowShapes() {
@@ -110,6 +114,17 @@ struct AnnotationTests {
         model.undo()
         model.commit { $0.append(a.moved(by: CGVector(dx: 1, dy: 1))) }
         #expect(!model.canRedo)
+    }
+
+    @Test func revisionMovesOnShapeChangesOnly() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        model.commit { $0.append(a) }
+        let r = model.revision
+        model.selectedID = a.id
+        #expect(model.revision == r)
+        model.update(a.id) { $0.size = .large }
+        #expect(model.revision > r)
     }
 
     @Test func cancelLiveLeavesNoTrace() {

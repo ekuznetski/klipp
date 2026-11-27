@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { self.capture.start() }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        EditorWindowController.shared.prepareForQuit()
+        return .terminateNow
+    }
+
     @objc private func openKlipp() { EditorWindowController.shared.openLatest() }
     @objc func openSettings() { SettingsWindowController.shared.show() }
 }

@@ -4,7 +4,9 @@ import Foundation
 /// Editing state for one screenshot: shapes, selection, undo and redo. Every finished edit is one
 /// undo step; live changes during a drag are applied with `preview` and committed once at the end.
 public struct EditorModel: Sendable {
-    public private(set) var shapes: [Annotation]
+    public private(set) var shapes: [Annotation] { didSet { if shapes != oldValue { revision += 1 } } }
+    /// Changes whenever the shapes change (not on selection): the editor saves only when it moved.
+    public private(set) var revision = 0
     public var selectedID: UUID?
     private var undoStack: [[Annotation]] = []
     private var redoStack: [[Annotation]] = []

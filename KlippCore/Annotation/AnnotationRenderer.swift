@@ -191,12 +191,11 @@ public struct AnnotationRenderer: Sendable {
         guard let tiny = small.makeImage() else { return }
         ctx.saveGState()
         ctx.interpolationQuality = .none
-        ctx.clip(to: r)
+        // Exactly over r: each tiny pixel becomes one block (the last row/column may be narrower).
         // y-down context: flip locally so the image is not drawn upside down.
         ctx.translateBy(x: 0, y: r.maxY)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(tiny, in: CGRect(x: r.minX, y: 0, width: CGFloat(w) * pixelBlock, height: CGFloat(h) * pixelBlock)
-            .offsetBy(dx: 0, dy: r.height - CGFloat(h) * pixelBlock))
+        ctx.draw(tiny, in: CGRect(x: r.minX, y: 0, width: r.width, height: r.height))
         ctx.restoreGState()
     }
 

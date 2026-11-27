@@ -11,7 +11,8 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private let table = DeletableTable()
     private var records: [CaptureRecord] = []
-    private var thumbnails: [String: CGImage] = [:]
+    /// Bounded: the system evicts thumbnails under memory pressure.
+    private let thumbnails = NSCache<NSString, CGImage>()
     private var suppressSelection = false
 
     override init(frame: CGRect) {
@@ -22,6 +23,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.rowHeight = 104
         table.intercellSpacing = NSSize(width: 0, height: 6)
         table.backgroundColor = NSColor(white: 0.09, alpha: 1)
+        thumbnails.countLimit = 200
         table.dataSource = self
         table.delegate = self
         table.onDelete = { [weak self] in
@@ -61,7 +63,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func refreshThumbnail(_ record: CaptureRecord) {
-        thumbnails[record.name] = nil
+        thumbnails.removeObject(forKey: record.name as NSString)
         if let i = records.firstIndex(where: { $0.name == record.name }) {
             table.reloadData(forRowIndexes: [i], columnIndexes: [0])
         }
@@ -77,7 +79,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
             v.imageScaling = .scaleProportionallyUpOrDown
             return v
         }()
-        if let thumb = thumbnails[record.name] {
+        if let thumb = thumbnails.object(forKey: record.name as NSString) {
             cell.image = NSImage(cgImage: thumb, size: .zero)
         } else {
             cell.image = nil
@@ -85,7 +87,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
             DispatchQueue.global(qos: .userInitiated).async {
                 guard let thumb = Self.thumbnail(url) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated {
-                    self.thumbnails[name] = thumb
+                    self.thumbnails.setObject(thumb, forKey: name as NSString)
                     if let i = self.records.firstIndex(where: { $0.name == name }) {
                         self.table.reloadData(forRowIndexes: [i], columnIndexes: [0])
                     }

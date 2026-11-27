@@ -48,12 +48,19 @@ final class CaptureOutput {
                 // The crop shared the whole display frame's memory; keep only its own pixels.
                 output.latest?.image = own
                 switch result {
-                case .success(let record): output.latest?.record = record
+                case .success(let record):
+                    output.latest?.record = record
+                    EditorWindowController.shared.historyChanged()
                 case .failure(let error): if let store { output.reportSaveFailure(error, folder: store.folder) }
                 case nil: break
                 }
             } }
         }
+    }
+
+    /// A deleted capture must not be reopened as "latest".
+    func forget(_ record: CaptureRecord) {
+        if latest?.record?.name == record.name { latest = nil }
     }
 
     /// A file for dragging the preview: the saved PNG, or a temporary copy of the encoded one.

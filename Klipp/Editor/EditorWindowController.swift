@@ -3,9 +3,10 @@ import ImageIO
 import KlippCore
 
 /// The editor window: history strip on the left, canvas with zoom on the right, toolbar on top.
-/// Edits save themselves (annotations and the flattened PNG) shortly after each change.
+/// Edits save themselves (annotations and the flattened PNG) shortly after each change. The window
+/// and its images are released on close; only the small state needed to reopen is kept.
 @MainActor
-final class EditorWindowController: NSObject, NSWindowDelegate {
+final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation {
     static let shared = EditorWindowController()
 
     private var window: NSWindow?
@@ -16,59 +17,88 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
 
     /// What is open: a saved capture, or the in-memory latest capture when autosave is off.
     private var record: CaptureRecord?
+    private var savedRevision = 0
     private var saveWork: DispatchWorkItem?
-    private var dirty = false
+    /// All writes go through one serial queue, so an older save can never land after a newer one.
+    private let saveQueue = DispatchQueue(label: "klipp.editor.save", qos: .utility)
+    private var reportedSaveFailure = false
+    /// Annotations of the unsaved capture (autosave off), kept while Klipp runs.
+    private var unsaved: (image: CGImage, document: AnnotationDocument)?
+
+    private var store: CaptureStore { CaptureStore(folder: CaptureSettings.folder) }
 
     // MARK: Opening
 
     /// Opens the latest capture: the in-memory one if it has not been saved, else the newest in history.
     func openLatest() {
         if let latest = CaptureOutput.shared.latest {
-            if let record = latest.record { open(record) } else { openUnsaved(latest.image, scale: latest.scale) }
-        } else if let newest = store.list().first {
-            open(newest)
-        } else {
-            showWindow()
+            if let record = latest.record, FileManager.default.fileExists(atPath: record.originalURL.path) {
+                open(record)
+                return
+            }
+            if latest.record == nil {
+                openUnsaved(latest.image, scale: latest.scale)
+                return
+            }
         }
+        if let newest = store.list().first { open(newest) } else { showWindow() }
     }
 
     func open(_ record: CaptureRecord) {
-        flushSave()
-        guard let original = Self.loadImage(record.originalURL) else { return }
-        let scale = Self.scale(of: record.originalURL)
-        let data = (try? Data(contentsOf: record.annotationsURL)) ?? CaptureStore.emptyAnnotations
-        let document = (try? AnnotationDocument.decode(data, fallbackScale: scale)) ?? AnnotationDocument(scale: scale)
-        self.record = record
-        show(original: original, document: document)
-        history?.select(record)
+        leaveCurrent()
+        let url = record.originalURL, annotations = record.annotationsURL
+        // Decoding a 5K PNG takes tens of milliseconds: off the main thread, after pending writes.
+        saveQueue.async {
+            guard let original = Self.loadImage(url) else { return }
+            let scale = Self.scale(of: url)
+            let data = (try? Data(contentsOf: annotations)) ?? CaptureStore.emptyAnnotations
+            let document = (try? AnnotationDocument.decode(data, fallbackScale: scale)) ?? AnnotationDocument(scale: scale)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let editor = EditorWindowController.shared
+                editor.record = record
+                editor.show(original: original, document: document)
+                editor.history?.select(record)
+            } }
+        }
     }
 
     func openUnsaved(_ image: CGImage, scale: CGFloat) {
-        flushSave()
+        leaveCurrent()
         record = nil
-        show(original: image, document: AnnotationDocument(scale: Double(scale)))
+        let document = unsaved.flatMap { $0.image === image ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
+        show(original: image, document: document)
         history?.select(nil)
     }
 
-    private var store: CaptureStore { CaptureStore(folder: CaptureSettings.folder) }
+    /// Finishes text editing and saves whatever is open before something else replaces it.
+    private func leaveCurrent() {
+        guard let canvas else { return }
+        canvas.commitText()
+        if record == nil, canvas.original.width > 1 { unsaved = (canvas.original, canvas.document) }
+        flushSave()
+    }
 
     private func show(original: CGImage, document: AnnotationDocument) {
         showWindow()
-        guard let canvas, let scrollView else { return }
+        guard let canvas else { return }
         canvas.load(original: original, document: document)
-        dirty = false
+        savedRevision = canvas.model.revision
         window?.contentView?.layoutSubtreeIfNeeded()
         fit()
         window?.makeFirstResponder(canvas)
-        scrollView.needsLayout = true
     }
 
     private func showWindow() {
-        if window == nil { build() }
-        history?.reload()
+        if window == nil {
+            build()
+            history?.reload()
+        }
         AppActivation.bringToFront()
         window?.makeKeyAndOrderFront(nil)
     }
+
+    /// A new capture or a deletion changed the history.
+    func historyChanged() { history?.reload() }
 
     // MARK: Building
 
@@ -85,7 +115,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         let blank = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!.makeImage()!
-        let canvas = CanvasView(original: blank, document: AnnotationDocument(scale: 2))
+        let canvas = CanvasView(original: blank, document: AnnotationDocument(scale: 1))
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -95,6 +125,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         scroll.backgroundColor = NSColor(white: 0.12, alpha: 1)
         scroll.contentView = CenteringClipView()
         scroll.documentView = canvas.container
+        NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
+                                               queue: .main) { [weak canvas] _ in
+            MainActor.assumeIsolated { canvas?.zoomChanged() }
+        }
 
         let toolbar = EditorToolbar()
         let history = HistorySidebar()
@@ -127,6 +161,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         toolbar.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
         scroll.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
         w.contentView = split
+        w.initialFirstResponder = canvas
 
         window = w
         self.canvas = canvas
@@ -135,93 +170,146 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         self.history = history
     }
 
-    // MARK: Zoom (menu actions reach here through the responder chain via the window delegate)
+    // MARK: Zoom
 
+    /// Fits the image in the window, never above actual size (one image point per screen point).
     func fit() {
         guard let scrollView, let canvas else { return }
         let available = scrollView.contentView.frame.size
-        let size = canvas.frame.size
+        let size = canvas.container.frame.size
         guard size.width > 0, size.height > 0, available.width > 0 else { return }
-        let m = min(1 / (window?.backingScaleFactor ?? 2), (available.width - 40) / size.width, (available.height - 40) / size.height)
-        scrollView.magnification = max(scrollView.minMagnification, m)
+        let m = min(1, (available.width - 40) / size.width, (available.height - 40) / size.height)
+        setMagnification(max(scrollView.minMagnification, m))
     }
 
-    func actualSize() { scrollView?.magnification = 1 / (window?.backingScaleFactor ?? 2) }
-    func zoom(by factor: CGFloat) { if let s = scrollView { s.magnification *= factor } }
+    private func setMagnification(_ m: CGFloat) {
+        scrollView?.magnification = m
+        canvas?.zoomChanged()
+    }
+
+    @objc func zoomIn(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 1.25) }
+    @objc func zoomOut(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 0.8) }
+    @objc func zoomToActualSize(_ sender: Any?) { setMagnification(1) }
+    @objc func zoomToFit(_ sender: Any?) { fit() }
+    @objc func saveDocument(_ sender: Any?) { saveUnsaved() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(saveDocument(_:)) ? (record == nil && canvas != nil) : true
+    }
 
     // MARK: Saving
 
     private func scheduleSave() {
-        dirty = true
-        // Edits of a saved capture always save themselves; an unsaved one waits for Cmd+S.
-        guard record != nil else { return }
+        // Edits of a saved capture save themselves; an unsaved one waits for Cmd+S.
+        guard record != nil, let canvas, canvas.model.revision != savedRevision else { return }
         saveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flushSave() } }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
-    /// Writes annotations and the flattened PNG for the open saved capture, off the main thread.
+    /// Writes annotations and the flattened PNG of the open capture, in order, off the main thread.
     func flushSave() {
         saveWork?.cancel()
         saveWork = nil
-        guard dirty, let record, let canvas else { return }
-        dirty = false
-        let document = canvas.document
-        let original = canvas.original
-        let renderer = canvas.renderer
-        let scale = CGFloat(document.scale)
-        DispatchQueue.global(qos: .utility).async {
-            guard let data = try? document.encoded(),
-                  let flat = renderer.flatten(document.shapes, original: original),
-                  let png = Self.png(flat, scale: scale) else { return }
-            try? data.write(to: record.annotationsURL, options: .atomic)
-            try? png.write(to: record.pngURL, options: .atomic)
-            DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.history?.refreshThumbnail(record) } }
+        guard let record, let canvas, canvas.model.revision != savedRevision else { return }
+        let revision = canvas.model.revision
+        savedRevision = revision
+        let document = canvas.document, original = canvas.original, renderer = canvas.renderer
+        saveQueue.async {
+            // Deleted meanwhile: do not bring it back.
+            guard FileManager.default.fileExists(atPath: record.originalURL.path) else { return }
+            do {
+                guard let flat = renderer.flatten(document.shapes, original: original),
+                      let png = Self.png(flat, scale: CGFloat(document.scale)) else { throw CocoaError(.fileWriteUnknown) }
+                try document.encoded().write(to: record.annotationsURL, options: .atomic)
+                try png.write(to: record.pngURL, options: .atomic)
+                DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.history?.refreshThumbnail(record) } }
+            } catch {
+                DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.saveFailed(error, revision: revision) } }
+            }
         }
+    }
+
+    private func saveFailed(_ error: Error, revision: Int) {
+        // Still dirty: the next change or close retries.
+        if savedRevision == revision { savedRevision = -1 }
+        guard !reportedSaveFailure else { return }
+        reportedSaveFailure = true
+        let alert = NSAlert()
+        alert.messageText = "Klipp could not save the changes"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+
+    /// Cmd+Q: finish the text being typed and wait for every pending write.
+    func prepareForQuit() {
+        canvas?.commitText()
+        flushSave()
+        saveQueue.sync {}
     }
 
     /// Cmd+S when autosave is off: puts the unsaved capture, with its annotations, into history.
     func saveUnsaved() {
         guard record == nil, let canvas else { return }
-        let document = canvas.document
-        guard let png = Self.png(canvas.original, scale: CGFloat(document.scale)),
-              let saved = try? store.save(png: png, date: Date()) else { return }
-        record = saved
-        dirty = true
-        flushSave()
-        history?.reload()
-        history?.select(saved)
+        canvas.commitText()
+        let original = canvas.original, scale = CGFloat(canvas.renderer.scale), store = self.store
+        saveQueue.async {
+            guard let png = Self.png(original, scale: scale), let saved = try? store.save(png: png, date: Date()) else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let editor = EditorWindowController.shared
+                guard editor.canvas?.original === original else { return }
+                editor.record = saved
+                editor.unsaved = nil
+                editor.savedRevision = -1
+                editor.flushSave()
+                editor.history?.reload()
+                editor.history?.select(saved)
+            } }
+        }
     }
 
     private func copyFlattened() {
         guard let canvas else { return }
         canvas.commitText()
-        let scale = canvas.renderer.scale
-        guard let flat = canvas.renderer.flatten(canvas.model.shapes, original: canvas.original),
-              let png = Self.png(flat, scale: scale) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setData(png, forType: .png)
+        let shapes = canvas.model.shapes, original = canvas.original, renderer = canvas.renderer
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let flat = renderer.flatten(shapes, original: original),
+                  let png = Self.png(flat, scale: renderer.scale) else { return }
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setData(png, forType: .png)
+            }
+        }
     }
 
     private func trash(_ deleted: CaptureRecord) {
-        if deleted == record { record = nil; dirty = false }
-        let fm = FileManager.default
-        try? fm.trashItem(at: deleted.pngURL, resultingItemURL: nil)
-        try? fm.trashItem(at: deleted.originalURL.deletingLastPathComponent(), resultingItemURL: nil)
-        history?.reload()
-        if record == nil, let next = store.list().first { open(next) }
+        let wasOpen = deleted.name == record?.name
+        if wasOpen { saveWork?.cancel(); record = nil }
+        CaptureOutput.shared.forget(deleted)
+        saveQueue.async {
+            let fm = FileManager.default
+            try? fm.trashItem(at: deleted.pngURL, resultingItemURL: nil)
+            try? fm.trashItem(at: deleted.originalURL.deletingLastPathComponent(), resultingItemURL: nil)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let editor = EditorWindowController.shared
+                editor.history?.reload()
+                if wasOpen, let next = editor.store.list().first { editor.open(next) }
+            } }
+        }
     }
 
-    @objc func zoomIn(_ sender: Any?) { zoom(by: 1.25) }
-    @objc func zoomOut(_ sender: Any?) { zoom(by: 0.8) }
-    @objc func zoomToActualSize(_ sender: Any?) { actualSize() }
-    @objc func zoomToFit(_ sender: Any?) { fit() }
-    @objc func saveDocument(_ sender: Any?) { saveUnsaved() }
-
     func windowWillClose(_ notification: Notification) {
-        canvas?.commitText()
-        flushSave()
+        leaveCurrent()
+        // Release the window, canvas and decoded image (tens of MB for a 5K screenshot).
+        window?.contentView = nil
+        window?.delegate = nil
+        window = nil
+        canvas = nil
+        scrollView = nil
+        toolbar = nil
+        history = nil
+        record = nil
     }
 
     // MARK: Files
@@ -232,13 +320,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         return rep.representation(using: .png, properties: [:])
     }
 
-    private static func loadImage(_ url: URL) -> CGImage? {
+    nonisolated private static func loadImage(_ url: URL) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     /// Pixels per point from the PNG's resolution (144 dpi = 2x); 2 if the file does not say.
-    private static func scale(of url: URL) -> Double {
+    nonisolated private static func scale(of url: URL) -> Double {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let dpi = props[kCGImagePropertyDPIWidth] as? Double, dpi > 0 else { return 2 }
