@@ -12,6 +12,7 @@ final class CaptureController {
     private var askingPermission = false
     /// The app that was active when the capture started; it gets the focus back afterwards.
     private var previousApp: NSRunningApplication?
+    private var cursorHidden = false
 
     init() {
         BackgroundCursor.enable()
@@ -62,40 +63,50 @@ final class CaptureController {
         let mouse = NSEvent.mouseLocation
         let active = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.displayID
             ?? NSScreen.main?.displayID
-        if let window = active.flatMap({ overlays[$0] }) ?? overlays.values.first {
+        let keyWindow = active.flatMap({ overlays[$0] }) ?? overlays.values.first
+        if let window = keyWindow {
             window.makeKey()
             window.makeFirstResponder(window.overlay)
+            window.overlay.refreshAtMouse()
         }
-        // The active app may set the cursor anywhere, so while another app is active it puts its
-        // arrow back over the crosshair (on the modifier key releases after the hotkey, for one).
-        // Klipp takes the focus for the capture; the frozen frame hides the change.
+        // Other processes reset the system cursor to the arrow at any moment (measured: every
+        // 20-30 ms while the mouse moves), so a crosshair cursor cannot be kept reliably. The
+        // cursor is hidden for the capture and the overlay draws the pointer itself. Hiding
+        // applies to the active app, so Klipp takes the focus for the capture; the overlay hides
+        // the change.
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp = front
             AppActivation.bringToFront()
         }
-        // With the editor open Klipp is active, and AppKit keeps applying the editor's cursor rects
-        // (the arrow) over the overlay; switch them off for the capture.
-        for w in NSApp.windows where !(w is CaptureOverlayWindow) { w.disableCursorRects() }
+        NSCursor.hide()
+        cursorHidden = true
 
         session += 1
         let current = session
-        grabber.grabAll(Set(overlays.keys)) { [weak self] id, result in
-            guard let self, self.session == current, let window = self.overlays[id] else { return }
-            let image: CGImage
-            switch result {
-            case .success(let frame): image = frame
-            case .failure(let error):
-                self.close()
-                Self.report(error)
-                return
-            }
-            window.overlay.setFrozen(image)
-            if let (pid, rect) = self.pendingFinish, pid == id {
-                self.pendingFinish = nil
-                self.finish(display: id, selection: rect)
+        let grab = { [weak self] in
+            guard let self, self.session == current else { return }
+            self.grabber.grabAll(Set(self.overlays.keys)) { [weak self] id, result in
+                guard let self, self.session == current, let window = self.overlays[id] else { return }
+                let image: CGImage
+                switch result {
+                case .success(let frame): image = frame
+                case .failure(let error):
+                    self.close()
+                    Self.report(error)
+                    return
+                }
+                window.overlay.setFrozen(image)
+                if let (pid, rect) = self.pendingFinish, pid == id {
+                    self.pendingFinish = nil
+                    self.finish(display: id, selection: rect)
+                }
             }
         }
+        // Klipp's windows are excluded from the frame through the cached list of apps with windows
+        // on screen. A list fetched while Klipp showed nothing lacks Klipp; then grab once the
+        // overlay is on screen, so the fresh list contains it and the overlay stays out of the frame.
+        if grabber.listsKlipp || keyWindow == nil { grab() } else { keyWindow?.onVisible = grab }
     }
 
     private func finish(display id: CGDirectDisplayID, selection: CGRect?) {
@@ -121,7 +132,10 @@ final class CaptureController {
         overlays.values.forEach { $0.overlay.releaseFrame(); $0.close() }
         overlays.removeAll()
         pendingFinish = nil
-        for w in NSApp.windows { w.enableCursorRects() }
+        if cursorHidden {
+            NSCursor.unhide()
+            cursorHidden = false
+        }
         // Hand the focus back, unless the capture opened the editor (deliver runs right after close).
         if let app = previousApp {
             previousApp = nil

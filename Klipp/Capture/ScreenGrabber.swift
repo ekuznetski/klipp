@@ -20,6 +20,12 @@ final class ScreenGrabber {
         }
     }
 
+    /// Whether the cached content lists Klipp, so its windows can be excluded without a new fetch.
+    var listsKlipp: Bool {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        return content?.applications.contains { $0.processID == pid } == true
+    }
+
     func refresh() {
         content = nil
         refreshTask = Task { content = try? await Self.fetch() }
@@ -42,10 +48,9 @@ final class ScreenGrabber {
                     return
                 }
             }
-            // Shareable content lists only apps that had a window on screen when it was fetched; a
-            // list fetched while Klipp showed nothing does not contain Klipp, so nothing would be
-            // excluded and the overlay would end up in the frame. Fetch again: the overlay is on
-            // screen now, so Klipp is listed.
+            // Shareable content lists only apps that had a window on screen when it was fetched. The
+            // caller grabs after the overlay is on screen when Klipp is not listed (`listsKlipp`), so
+            // a fetch now contains Klipp and its windows are excluded.
             let pid = ProcessInfo.processInfo.processIdentifier
             if let cached = content, !cached.applications.contains(where: { $0.processID == pid }) {
                 content = try? await Self.fetch()

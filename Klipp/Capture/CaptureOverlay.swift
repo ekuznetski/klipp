@@ -25,16 +25,17 @@ final class CaptureOverlayWindow: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
-    /// The window server resets the cursor to the arrow when the overlay first appears under it, so
-    /// a crosshair set before that is lost and shows as a blink. Set it once the overlay is on screen.
+    /// Called once, when the window server first shows the overlay.
+    var onVisible: (() -> Void)?
+
     override func orderFrontRegardless() {
         super.orderFrontRegardless()
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: self, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.occlusionState.contains(.visible), !self.overlay.isOnScreen else { return }
-                self.overlay.isOnScreen = true
-                if NSMouseInRect(NSEvent.mouseLocation, self.frame, false) { NSCursor.crosshair.set() }
+                guard let self, self.occlusionState.contains(.visible), let onVisible = self.onVisible else { return }
+                self.onVisible = nil
+                onVisible()
             }
         }
     }
@@ -63,6 +64,9 @@ final class CaptureOverlayView: NSView {
     private let sizeLabel = CATextLayer()
     private let guideShade = CAShapeLayer()
     private let guideLine = CAShapeLayer()
+    private let pointerShade = CAShapeLayer()
+    private let pointer = CAShapeLayer()
+    private static let pointerArm: CGFloat = 10
     private let loupe = CALayer()
     private let loupeImage = CALayer()
     private let loupeCross = CAShapeLayer()
@@ -116,6 +120,19 @@ final class CaptureOverlayView: NSView {
             layer.lineWidth = 1
             layer.lineDashPattern = [4, 4]
             layer.lineDashPhase = phase
+            layer.isHidden = true
+            root.addSublayer(layer)
+        }
+
+        // The pointer: the system cursor is hidden during a capture, so the crosshair is drawn here,
+        // white on a black outline.
+        for (layer, color, width) in [(pointerShade, NSColor.black.withAlphaComponent(0.7), 3.0),
+                                      (pointer, NSColor.white, 1.0)] {
+            layer.frame = bounds
+            layer.fillColor = nil
+            layer.strokeColor = color.cgColor
+            layer.lineWidth = width
+            layer.lineCap = .square
             layer.isHidden = true
             root.addSublayer(layer)
         }
@@ -179,6 +196,11 @@ final class CaptureOverlayView: NSView {
         loupeImage.contents = image
         CATransaction.commit()
         // The loupe and the window under the cursor show at once, not on the first mouse move.
+        refreshAtMouse()
+    }
+
+    /// Draws the pointer, guides, highlight and loupe at the mouse, without waiting for it to move.
+    func refreshAtMouse() {
         guard let window, dragStart == nil else { return }
         let mouse = NSEvent.mouseLocation
         guard NSMouseInRect(mouse, window.frame, false) else { return }
@@ -196,31 +218,24 @@ final class CaptureOverlayView: NSView {
         trackingArea = area
     }
 
-    // The window server resets the cursor to the arrow when the overlay appears under it and then
-    // sends this event; AppKit's default would keep the arrow.
-    override func cursorUpdate(with event: NSEvent) { if isOnScreen { NSCursor.crosshair.set() } }
-
-    /// Set by the window once the window server shows it; see `CaptureOverlayWindow`.
-    var isOnScreen = false
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    // The system cursor is hidden during a capture and the pointer is drawn instead (see
+    // `CaptureController.start`); AppKit's default cursorUpdate would only fight over its shape.
+    override func cursorUpdate(with event: NSEvent) {}
 
     override func mouseMoved(with event: NSEvent) {
         let p = point(event)
         hoveredWindow = dragStart == nil ? windows.first { $0.contains(p) } : nil
-        NSCursor.crosshair.set()
         refresh(cursor: p)
     }
 
     override func mouseDown(with event: NSEvent) {
         dragStart = point(event)
         selection = .null
-        NSCursor.crosshair.set()
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let start = dragStart else { return }
         let p = point(event)
-        NSCursor.crosshair.set()
         if hypot(p.x - start.x, p.y - start.y) > Self.clickSlop {
             selection = CaptureGeometry.dragRect(from: start, to: p, bounds: bounds)
             hoveredWindow = nil
@@ -287,6 +302,14 @@ final class CaptureOverlayView: NSView {
         path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: bounds.width, y: y))
         for layer in [guideShade, guideLine] {
             layer.path = path
+            layer.isHidden = false
+        }
+        let a = Self.pointerArm
+        let cross = CGMutablePath()
+        cross.move(to: CGPoint(x: x - a, y: y)); cross.addLine(to: CGPoint(x: x + a, y: y))
+        cross.move(to: CGPoint(x: x, y: y - a)); cross.addLine(to: CGPoint(x: x, y: y + a))
+        for layer in [pointerShade, pointer] {
+            layer.path = cross
             layer.isHidden = false
         }
     }
