@@ -3,6 +3,7 @@ import AppKit
 @main @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private let capture = CaptureController()
 
     static func main() {
         let app = NSApplication.shared
@@ -16,8 +17,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
+        menu.addItem(withTitle: "Capture", action: #selector(startCapture), keyEquivalent: "")
+        menu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Klipp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
+        HotkeyController.shared.start(onCapture: { [weak self] in self?.capture.start() })
     }
+
+    @objc private func startCapture() {
+        // Let the menu close first, otherwise it would be in the frozen frame.
+        DispatchQueue.main.async { self.capture.start() }
+    }
+
+    @objc private func openSettings() { SettingsWindowController.shared.show() }
 }

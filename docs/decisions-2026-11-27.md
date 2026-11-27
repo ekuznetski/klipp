@@ -69,3 +69,9 @@ Source: prd.md. Each item: question, then the settled answer.
 - Owner's ranking: 1) exponential smoothing + curve (default), 2) perfect-freehand with speed-based width, 3) perfect-freehand even width. Strength ~30%.
 - Editor toolbar, when the pen is selected: switch between the three, plus a strength slider defaulting to 30%.
 - Switching changes only new strokes; every stroke keeps its own style and strength.
+
+## Speed first (owner, 2026-11-27)
+- Speed is the main goal. Any step that adds milliseconds to hotkey -> overlay -> clipboard is not done; every change is checked against it.
+- Measured after stages 2-3: hotkey to overlay median 59 ms on three displays (Shottr 99, Capso 260). Clipboard encoding runs after the overlay is gone.
+- Setting "Dim the screen while selecting" (default on); off looks like Shottr (frozen frame, border only).
+- Crosshair cursor while capturing via the private "SetsCursorInBackground" connection property (macOS ignores cursor changes from a background app and a hotkey cannot activate one). Looked up at run time; if removed, the arrow stays.

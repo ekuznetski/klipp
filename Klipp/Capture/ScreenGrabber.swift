@@ -1,0 +1,72 @@
+import AppKit
+@preconcurrency import ScreenCaptureKit
+
+/// Grabs full-resolution frames of every display, excluding Klipp's own windows so the overlay that
+/// is already on screen never ends up in the picture. Shareable content is cached because fetching
+/// it costs ~30 ms; it is refreshed when the display setup changes.
+@MainActor
+final class ScreenGrabber {
+    private var content: SCShareableContent?
+    private var refreshTask: Task<Void, Never>?
+    var onScreensChanged: (() -> Void)?
+
+    init() {
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refresh()
+                self?.onScreensChanged?()
+            }
+        }
+    }
+
+    func refresh() {
+        content = nil
+        refreshTask = Task { content = try? await Self.fetch() }
+    }
+
+    private static func fetch() async throws -> SCShareableContent {
+        try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    }
+
+    /// Starts one capture per display in `displays`, in parallel. Each result (image or error) is
+    /// delivered as soon as it is ready. The cached content is refetched when it does not cover
+    /// every requested display (a display was just connected).
+    func grabAll(_ displays: Set<CGDirectDisplayID>,
+                 _ deliver: @escaping @MainActor (CGDirectDisplayID, Result<CGImage, Error>) -> Void) {
+        Task {
+            await refreshTask?.value
+            if content.map({ !displays.isSubset(of: Set($0.displays.map(\.displayID))) }) ?? true {
+                do { content = try await Self.fetch() } catch {
+                    displays.forEach { deliver($0, .failure(error)) }
+                    return
+                }
+            }
+            guard let content else { return }
+            let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            for display in content.displays where displays.contains(display.displayID) {
+                let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+                let config = SCStreamConfiguration()
+                let scale = CGFloat(filter.pointPixelScale)
+                config.width = Int((filter.contentRect.width * scale).rounded())
+                config.height = Int((filter.contentRect.height * scale).rounded())
+                config.showsCursor = false
+                config.captureResolution = .best
+                let id = display.displayID
+                Task {
+                    do {
+                        deliver(id, .success(try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)))
+                    } catch {
+                        deliver(id, .failure(error))
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+}

@@ -1,0 +1,177 @@
+import AppKit
+import KlippCore
+
+/// One capture session: overlays on every screen, frozen frames, selection, result to the clipboard.
+@MainActor
+final class CaptureController {
+    private let grabber = ScreenGrabber()
+    private var overlays: [CGDirectDisplayID: CaptureOverlayWindow] = [:]
+    private var pendingFinish: (CGDirectDisplayID, CGRect)?
+    /// Incremented per capture so frames from a cancelled capture never reach a newer one.
+    private var session = 0
+    private var askingPermission = false
+
+    init() {
+        BackgroundCursor.enable()
+        // Enumerating screen content before permission is granted would trigger the system prompt
+        // before Klipp has explained why it needs it.
+        if CGPreflightScreenCaptureAccess() { grabber.refresh() }
+        // A display added, removed or rescaled mid-capture would make the overlays and frames
+        // disagree; cancel instead of producing a wrong crop.
+        grabber.onScreensChanged = { [weak self] in self?.close() }
+        // Switching apps (Cmd+Tab) takes the keyboard away from the overlay, so Esc would no longer
+        // reach it: end the capture instead of leaving the screen dimmed.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.isCapturing == true { self?.close() } }
+        }
+    }
+
+    var isCapturing: Bool { !overlays.isEmpty }
+
+    func start() {
+        guard !isCapturing, !askingPermission else { return }
+        askingPermission = true
+        let granted = CapturePermission.ensureGranted()
+        askingPermission = false
+        guard granted else { return }
+
+        // Overlays go up first, over the live screen, so the dim appears at once; the frozen
+        // frames replace the live view a moment later, before anything on screen can change.
+        let windowFrames = Self.onScreenWindowFrames()
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        for screen in NSScreen.screens {
+            guard let id = screen.displayID else { continue }
+            let local = windowFrames
+                .map { CaptureGeometry.localRect(fromGlobalTopLeft: $0, screenFrame: screen.frame,
+                                                 primaryScreenHeight: primaryHeight) }
+                .filter { $0.intersects(CGRect(origin: .zero, size: screen.frame.size)) }
+            let window = CaptureOverlayWindow(screen: screen, windows: local) { [weak self] rect in
+                self?.finish(display: id, selection: rect)
+            }
+            overlays[id] = window
+            window.orderFrontRegardless()
+        }
+        let mouse = NSEvent.mouseLocation
+        let active = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.displayID
+            ?? NSScreen.main?.displayID
+        if let window = active.flatMap({ overlays[$0] }) ?? overlays.values.first {
+            window.makeKey()
+            window.makeFirstResponder(window.overlay)
+        }
+        NSCursor.crosshair.set()
+
+        session += 1
+        let current = session
+        grabber.grabAll(Set(overlays.keys)) { [weak self] id, result in
+            guard let self, self.session == current, let window = self.overlays[id] else { return }
+            let image: CGImage
+            switch result {
+            case .success(let frame): image = frame
+            case .failure(let error):
+                self.close()
+                Self.report(error)
+                return
+            }
+            window.overlay.setFrozen(image)
+            if let (pid, rect) = self.pendingFinish, pid == id {
+                self.pendingFinish = nil
+                self.finish(display: id, selection: rect)
+            }
+        }
+    }
+
+    private func finish(display id: CGDirectDisplayID, selection: CGRect?) {
+        guard let selection else { close(); return }
+        guard let window = overlays[id] else { return }
+        guard let image = window.overlay.image else {
+            // Mouse released before this screen's frame arrived: finish when it does.
+            pendingFinish = (id, selection)
+            return
+        }
+        let pixels = CaptureGeometry.pixelRect(forSelection: selection, screenSize: window.overlay.bounds.size,
+                                               imageSize: CGSize(width: image.width, height: image.height))
+        let scale = CGFloat(image.width) / window.overlay.bounds.width
+        close()
+        guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
+        // The overlay is already gone; PNG encoding of a large crop takes tens of milliseconds and
+        // must not keep the screen frozen.
+        Task.detached(priority: .userInitiated) { Clipboard.copy(cropped, scale: scale) }
+    }
+
+    private func close() {
+        session += 1
+        overlays.values.forEach { $0.orderOut(nil) }
+        overlays.removeAll()
+        pendingFinish = nil
+    }
+
+    private static func report(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "Klipp could not capture the screen"
+        alert.informativeText = error.localizedDescription
+        NSApp.activate()
+        alert.runModal()
+    }
+
+    /// Normal app windows on screen, front to back, in CoreGraphics global coordinates.
+    private static func onScreenWindowFrames() -> [CGRect] {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return info.compactMap { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  (w[kCGWindowOwnerPID as String] as? pid_t) != me,
+                  let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  rect.width > 40, rect.height > 40 else { return nil }
+            return rect
+        }
+    }
+}
+
+enum Clipboard {
+    /// Puts the image on the clipboard as PNG and TIFF; the point size keeps Retina images at their
+    /// on-screen size when pasted into apps that honour it.
+    static func copy(_ image: CGImage, scale: CGFloat) {
+        let rep = NSBitmapImageRep(cgImage: image)
+        rep.size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        let item = NSPasteboardItem()
+        item.setData(png, forType: .png)
+        if let tiff = rep.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([item])
+    }
+}
+
+enum CapturePermission {
+    /// Screen Recording: asks once with an explanation; afterwards explains how to grant it.
+    @MainActor static func ensureGranted() -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        let asked = UserDefaults.standard.bool(forKey: "screenRecordingAsked")
+        let alert = NSAlert()
+        alert.messageText = "Klipp needs Screen Recording permission"
+        if asked {
+            alert.informativeText = "Turn on Klipp in System Settings > Privacy & Security > Screen & System Audio Recording, then press the hotkey again."
+            alert.addButton(withTitle: "Open System Settings")
+            alert.addButton(withTitle: "Cancel")
+        } else {
+            alert.informativeText = "Klipp reads the screen only when you press the hotkey, to freeze it and let you select an area. Nothing leaves your Mac."
+            alert.addButton(withTitle: "Continue")
+            alert.addButton(withTitle: "Cancel")
+        }
+        NSApp.activate()
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn else { return false }
+        if asked {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+        } else {
+            UserDefaults.standard.set(true, forKey: "screenRecordingAsked")
+            _ = CGRequestScreenCaptureAccess()
+        }
+        return false
+    }
+}
