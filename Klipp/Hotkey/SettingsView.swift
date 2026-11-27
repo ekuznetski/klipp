@@ -28,6 +28,8 @@ struct SettingsView: View {
     @State private var launch = LaunchAtLoginModel()
     @State private var hotkeyMessage: String?
     @AppStorage(CaptureSettings.dimKey) private var dimWhileSelecting = true
+    @AppStorage(CaptureSettings.autosaveKey) private var autosave = true
+    @State private var folder = CaptureSettings.folder
 
     var body: some View {
         Form {
@@ -60,6 +62,20 @@ struct SettingsView: View {
 
             Toggle("Dim the screen while selecting", isOn: $dimWhileSelecting)
 
+            Toggle("Save every screenshot to history", isOn: $autosave)
+            LabeledContent("History folder") {
+                HStack {
+                    Text(folder.path(percentEncoded: false).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .lineLimit(1).truncationMode(.middle)
+                    Button("Change...") { chooseFolder() }
+                    Button("Show") { NSWorkspace.shared.open(folder) }
+                }
+            }
+            if !autosave {
+                Text("Screenshots go to the clipboard only. The latest one can still be edited and saved by hand.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Toggle("Launch at login", isOn: Binding(get: { launch.isOn }, set: { launch.set($0) }))
             if launch.status == .requiresApproval {
                 Text("Approve Klipp in System Settings > General > Login Items.")
@@ -77,6 +93,18 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launch.refresh()
         }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = folder
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        CaptureSettings.folder = url
+        folder = url
     }
 
     private func toggleRecording() {
