@@ -27,7 +27,7 @@ struct SettingsView: View {
     private let controller = HotkeyController.shared
     @State private var launch = LaunchAtLoginModel()
     @State private var hotkeyMessage: String?
-    @AppStorage(CaptureSettings.dimKey) private var dimWhileSelecting = true
+    @AppStorage(CaptureSettings.dimKey) private var dimMode = CaptureSettings.dimMode
     @AppStorage(CaptureSettings.autosaveKey) private var autosave = true
     @AppStorage(CaptureSettings.openEditorKey) private var openEditor = false
     @AppStorage(CaptureSettings.retentionKey) private var retentionDays = 0
@@ -62,7 +62,11 @@ struct SettingsView: View {
                 }
             }
 
-            Toggle("Dim the screen while selecting", isOn: $dimWhileSelecting)
+            Picker("Dim the screen", selection: $dimMode) {
+                Text("Never").tag(DimMode.never)
+                Text("While dragging a selection").tag(DimMode.whileDragging)
+                Text("Always, except the window under the cursor").tag(DimMode.always)
+            }
 
             Toggle("Open the editor right after a capture", isOn: $openEditor)
 

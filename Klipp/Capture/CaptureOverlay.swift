@@ -54,6 +54,8 @@ final class CaptureOverlayWindow: NSPanel {
 /// updates a few layer properties.
 final class CaptureOverlayView: NSView {
     private let windows: [CGRect]
+    /// Read once per capture.
+    private let dimMode = CaptureSettings.dimMode
     private let onFinish: (CGRect?) -> Void
     private(set) var image: CGImage?
 
@@ -96,7 +98,7 @@ final class CaptureOverlayView: NSView {
         dimLayer.frame = bounds
         dimLayer.fillColor = NSColor.black.withAlphaComponent(0.35).cgColor
         dimLayer.fillRule = .evenOdd
-        dimLayer.isHidden = !CaptureSettings.dimWhileSelecting
+        dimLayer.isHidden = true
         root.addSublayer(dimLayer)
 
         // Selection and window border: black and white dashes alternate, so it shows on any
@@ -276,10 +278,17 @@ final class CaptureOverlayView: NSView {
 
     private func updateDim() {
         let highlight = selection.isNull ? hoveredWindow : selection
+        // The dim follows the setting: never, only around a selection being dragged (as in Shottr;
+        // hovering shows only the window's border), or always, around the window or the selection.
         let path = CGMutablePath()
         path.addRect(bounds)
         if let highlight { path.addRect(highlight) }
         dimLayer.path = path
+        switch dimMode {
+        case .never: dimLayer.isHidden = true
+        case .whileDragging: dimLayer.isHidden = selection.isNull
+        case .always: dimLayer.isHidden = false
+        }
         let border = highlight.map { CGPath(rect: $0.insetBy(dx: -0.5, dy: -0.5), transform: nil) }
         borderLayer.path = border
         borderShade.path = border
