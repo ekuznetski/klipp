@@ -429,20 +429,29 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         savedRevision = revision
         let document = canvas.document, original = canvas.original, renderer = canvas.renderer
         saveQueue.async {
-            // Deleted meanwhile: do not bring it back.
-            guard FileManager.default.fileExists(atPath: record.originalURL.path) else {
-                Log.editor.notice("save skipped, \(record.name, privacy: .public) was deleted")
-                return
-            }
             let start = DispatchTime.now().uptimeNanoseconds
             do {
+                // Deleted outside Klipp (Finder, Trash) while still open here and edited since: the
+                // edits are the user's work, so the screenshot comes back instead of losing them.
+                // Klipp's own Delete closes the screenshot first, so it never reaches this.
+                var restored = false
+                if !FileManager.default.fileExists(atPath: record.originalURL.path) {
+                    try FileManager.default.createDirectory(at: record.originalURL.deletingLastPathComponent(),
+                                                            withIntermediateDirectories: true)
+                    try PNGJob.encode(original, scale: CGFloat(document.scale)).write(to: record.originalURL, options: .atomic)
+                    restored = true
+                    Log.editor.notice("restored \(record.name, privacy: .public): deleted outside Klipp while being edited")
+                }
                 guard let flat = renderer.flatten(document.shapes, original: original, crop: document.crop),
                       let png = Self.png(flat, scale: CGFloat(document.scale)) else { throw CocoaError(.fileWriteUnknown) }
                 try document.encoded().write(to: record.annotationsURL, options: .atomic)
                 try png.write(to: record.pngURL, options: .atomic)
                 DispatchQueue.main.async { MainActor.assumeIsolated { Clipboard.update(png: png) } }
                 Log.editor.info("saved \(record.name, privacy: .public) rev=\(revision, privacy: .public) shapes=\(document.shapes.count, privacy: .public) \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
-                DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.history?.refreshThumbnail(record) } }
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    let editor = EditorWindowController.shared
+                    if restored { editor.historyChanged() } else { editor.history?.refreshThumbnail(record) }
+                } }
             } catch {
                 Log.editor.error("save failed \(record.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.saveFailed(error, revision: revision) } }
