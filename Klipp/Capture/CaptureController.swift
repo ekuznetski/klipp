@@ -59,7 +59,9 @@ final class CaptureController {
             window.makeKey()
             window.makeFirstResponder(window.overlay)
         }
-        NSCursor.crosshair.set()
+        // With the editor open Klipp is active, and AppKit keeps applying the editor's cursor rects
+        // (the arrow) over the overlay; switch them off for the capture.
+        for w in NSApp.windows where !(w is CaptureOverlayWindow) { w.disableCursorRects() }
 
         session += 1
         let current = session
@@ -104,6 +106,7 @@ final class CaptureController {
         overlays.values.forEach { $0.overlay.releaseFrame(); $0.close() }
         overlays.removeAll()
         pendingFinish = nil
+        for w in NSApp.windows { w.enableCursorRects() }
     }
 
     private static func report(_ error: Error) {

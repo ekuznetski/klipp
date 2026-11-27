@@ -24,6 +24,28 @@ final class CaptureOverlayWindow: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    /// The window server resets the cursor to the arrow when the overlay first appears under it, so
+    /// a crosshair set before that is lost and shows as a blink. Set it once the overlay is on screen.
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: self, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.occlusionState.contains(.visible), !self.overlay.isOnScreen else { return }
+                self.overlay.isOnScreen = true
+                if NSMouseInRect(NSEvent.mouseLocation, self.frame, false) { NSCursor.crosshair.set() }
+            }
+        }
+    }
+
+    private var occlusionObserver: NSObjectProtocol?
+
+    override func close() {
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+        super.close()
+    }
 }
 
 /// Draws the frozen frame, the dim with a hole for the selection, the selection border, its size
@@ -144,9 +166,12 @@ final class CaptureOverlayView: NSView {
         trackingArea = area
     }
 
-    // AppKit's default cursorUpdate would reset the cursor to the arrow; the crosshair is set
-    // explicitly on every mouse event instead.
-    override func cursorUpdate(with event: NSEvent) {}
+    // The window server resets the cursor to the arrow when the overlay appears under it and then
+    // sends this event; AppKit's default would keep the arrow.
+    override func cursorUpdate(with event: NSEvent) { if isOnScreen { NSCursor.crosshair.set() } }
+
+    /// Set by the window once the window server shows it; see `CaptureOverlayWindow`.
+    var isOnScreen = false
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
 
     override func mouseMoved(with event: NSEvent) {
