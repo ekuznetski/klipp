@@ -100,6 +100,25 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)
     }
 
+    /// The mode of a hide shape (pixelate or solid fill); nil for any other shape.
+    public var redactMode: RedactMode? {
+        switch kind {
+        case .pixelate: .pixelate
+        case .solid: .solid
+        default: nil
+        }
+    }
+
+    /// The same hide shape in another mode, over the same rect; other shapes come back unchanged.
+    public func with(redactMode mode: RedactMode) -> Annotation {
+        var copy = self
+        switch kind {
+        case .pixelate(let r), .solid(let r): copy.kind = mode == .solid ? .solid(r) : .pixelate(r)
+        default: break
+        }
+        return copy
+    }
+
     public func moved(by d: CGVector) -> Annotation {
         var copy = self
         func m(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + d.dx, y: p.y + d.dy) }

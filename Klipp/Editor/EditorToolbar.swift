@@ -116,7 +116,7 @@ final class EditorToolbar: NSView {
         arrowStyle.selectedSegment = Self.arrowStyles.firstIndex { $0.0 == Self.savedArrowStyle } ?? 0
         arrowStyle.target = self
         arrowStyle.action = #selector(arrowStyleChanged)
-        redact.selectedSegment = 0
+        redact.selectedSegment = RedactMode.allCases.firstIndex(of: Self.savedRedactMode) ?? 0
         redact.target = self
         redact.action = #selector(redactChanged)
         redact.isHidden = true
@@ -232,6 +232,17 @@ final class EditorToolbar: NSView {
     static var savedArrowStyle: ArrowStyle {
         get { UserDefaults.standard.string(forKey: "arrowStyle").flatMap(ArrowStyle.init(rawValue:)) ?? .classic }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "arrowStyle") }
+    }
+
+    /// The hide mode new hide shapes get, kept between launches.
+    static var savedRedactMode: RedactMode {
+        get { UserDefaults.standard.string(forKey: "redactMode").flatMap(RedactMode.init(rawValue:)) ?? .pixelate }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "redactMode") }
+    }
+
+    /// Reflects a selected hide shape's mode.
+    func show(redactMode mode: RedactMode) {
+        redact.selectedSegment = RedactMode.allCases.firstIndex(of: mode) ?? 0
     }
 
     /// Reflects a selected arrow's style.
@@ -375,7 +386,11 @@ final class EditorToolbar: NSView {
     @objc private func strengthChanged() { onPenStrength?(strength.doubleValue) }
     @objc private func copyClicked() { onCopy?() }
     @objc private func copyTextClicked() { onCopyText?() }
-    @objc private func redactChanged() { onRedactMode?(RedactMode.allCases[redact.selectedSegment]) }
+    @objc private func redactChanged() {
+        let mode = RedactMode.allCases[redact.selectedSegment]
+        Self.savedRedactMode = mode
+        onRedactMode?(mode)
+    }
     @objc private func undoClicked() { onUndo?() }
     @objc private func redoClicked() { onRedo?() }
     @objc private func clearClicked() { onClear?() }

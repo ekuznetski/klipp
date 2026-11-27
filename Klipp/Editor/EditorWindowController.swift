@@ -259,9 +259,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onSize = { [weak canvas] s in canvas?.apply(size: s) }
         toolbar.onPenStyle = { [weak canvas] s in canvas?.penStyle = s }
         canvas.arrowStyle = EditorToolbar.savedArrowStyle
+        canvas.redactMode = EditorToolbar.savedRedactMode
         toolbar.onArrowStyle = { [weak canvas] s in canvas?.apply(arrowStyle: s) }
         toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }
-        toolbar.onRedactMode = { [weak canvas] m in canvas?.redactMode = m }
+        toolbar.onRedactMode = { [weak canvas] m in canvas?.apply(redactMode: m) }
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
         toolbar.onCopyText = { [weak self] in self?.copyText(nil) }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
@@ -288,6 +289,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             guard let a else { return }
             toolbar?.show(color: a.color, size: a.size)
             if case .arrow = a.kind { toolbar?.show(arrowStyle: a.arrowStyle ?? .classic) }
+            if let mode = a.redactMode { toolbar?.show(redactMode: mode) }
         }
         // Cmd+C (or Ctrl+C) with no shapes selected copies the image and closes the editor.
         canvas.onCopy = { [weak self] in

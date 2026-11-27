@@ -636,16 +636,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func selectionChanged() { onSelectionChange?(model.selected) }
 
     /// Toolbar colour/size: the selected shapes change too.
-    func apply(color: RGBA? = nil, size: SizeLevel? = nil, arrowStyle: ArrowStyle? = nil) {
+    func apply(color: RGBA? = nil, size: SizeLevel? = nil, arrowStyle: ArrowStyle? = nil, redactMode: RedactMode? = nil) {
         if let color { self.color = color }
         if let size { self.size = size }
         if let arrowStyle { self.arrowStyle = arrowStyle }
+        if let redactMode { self.redactMode = redactMode }
         guard !model.selection.isEmpty else { return }
         let before = model.selectedShapes
         model.updateSelection { a in
             if let color { a.color = color }
             if let size { a.size = size }
             if let arrowStyle, case .arrow = a.kind { a.arrowStyle = arrowStyle }
+            if let redactMode { a = a.with(redactMode: redactMode) }
         }
         invalidate(before.map { Optional($0.id) }, extra: before)
         changed()
