@@ -673,6 +673,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             onToolKey?(toolBeforeCrop)  // Enter or Esc applies the crop
         case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
         case 51, 117: deleteSelection()
+        // Up and down with nothing selected step through the history: the next older or newer screenshot.
+        case 125 where model.selection.isEmpty && event.modifierFlags.intersection([.command, .control, .option]).isEmpty:
+            onStepHistory?(1)
+        case 126 where model.selection.isEmpty && event.modifierFlags.intersection([.command, .control, .option]).isEmpty:
+            onStepHistory?(-1)
         case 123...126 where !model.selection.isEmpty:
             let step = renderer.scale * (event.modifierFlags.contains(.shift) ? 10 : 1)
             let d = [123: CGVector(dx: -step, dy: 0), 124: CGVector(dx: step, dy: 0),
@@ -694,6 +699,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     var onToolKey: ((Tool) -> Void)?
+    var onStepHistory: ((Int) -> Void)?
 
     @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); changed() }
     @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); changed() }

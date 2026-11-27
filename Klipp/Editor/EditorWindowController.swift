@@ -244,6 +244,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             }
         }
         canvas.onToolKey = { [weak toolbar, weak canvas] t in toolbar?.selectTool(t); canvas?.tool = t }
+        canvas.onStepHistory = { [weak self] step in
+            guard let self, let next = self.history?.record(after: self.record, step: step) else { return }
+            self.open(next)
+        }
         canvas.onChange = { [weak self, weak toolbar, weak canvas] in
             if let model = canvas?.model { toolbar?.setHistory(canUndo: model.canUndo, canRedo: model.canRedo) }
             self?.scheduleSave()

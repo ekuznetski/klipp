@@ -17,7 +17,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private var rows: [Row] = []
     private var records: [CaptureRecord] { rows.compactMap { if case .capture(let r) = $0 { r } else { nil } } }
     /// Bounded: the system evicts thumbnails under memory pressure.
-    private let thumbnails = NSCache<NSString, CGImage>()
+    private let thumbnails = NSCache<NSString, Thumbnail>()
     private var suppressSelection = false
 
     override init(frame: CGRect) {
@@ -71,6 +71,13 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private func record(at row: Int) -> CaptureRecord? {
         guard rows.indices.contains(row), case .capture(let r) = rows[row] else { return nil }
         return r
+    }
+
+    /// The screenshot `step` rows below `current` (newer is up), or nil past either end.
+    func record(after current: CaptureRecord?, step: Int) -> CaptureRecord? {
+        let list = records
+        guard let current, let i = list.firstIndex(where: { $0.name == current.name }) else { return list.first }
+        return list.indices.contains(i + step) ? list[i + step] : nil
     }
 
     private func row(of name: String) -> Int? {
@@ -138,14 +145,18 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             return label
         }
         let cell = (tableView.makeView(withIdentifier: .init("cell"), owner: nil) as? ThumbnailCell) ?? ThumbnailCell()
-        cell.time.stringValue = Self.timeFormatter.string(from: record.date)
+        let time = Self.timeFormatter.string(from: record.date)
         if let thumb = thumbnails.object(forKey: record.name as NSString) {
-            cell.thumb.image = NSImage(cgImage: thumb, size: .zero)
+            cell.thumb.image = NSImage(cgImage: thumb.image, size: .zero)
+            cell.time.stringValue = "\(time)  \(thumb.pixelWidth)\u{00D7}\(thumb.pixelHeight)"
+            cell.edited.isHidden = !thumb.edited
         } else {
             cell.thumb.image = nil
-            let url = record.pngURL, name = record.name
+            cell.time.stringValue = time
+            cell.edited.isHidden = true
+            let url = record.pngURL, annotations = record.annotationsURL, name = record.name
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let thumb = Self.thumbnail(url) else { return }
+                guard let thumb = Self.thumbnail(url, annotations: annotations) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated {
                     self.thumbnails.setObject(thumb, forKey: name as NSString)
                     if let i = self.row(of: name) {
@@ -189,12 +200,18 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         add(several ? "Move \(targets.count) to Trash" : "Move to Trash") { [weak self] in self?.onDelete?(targets) }
     }
 
-    nonisolated private static func thumbnail(_ url: URL) -> CGImage? {
+    /// The strip-size image, the finished PNG's size (read from its header) and whether it has edits.
+    nonisolated private static func thumbnail(_ url: URL, annotations: URL) -> Thumbnail? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceThumbnailMaxPixelSize: 320,
                                         kCGImageSourceCreateThumbnailWithTransform: true]
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0, h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let doc = (try? Data(contentsOf: annotations)).flatMap { try? AnnotationDocument.decode($0, fallbackScale: 2) }
+        let edited = doc.map { !$0.shapes.isEmpty || $0.crop != nil } ?? false
+        return Thumbnail(image: image, pixelWidth: w, pixelHeight: h, edited: edited)
     }
 }
 
@@ -214,9 +231,20 @@ extension HistorySidebar {
     }()
 }
 
+private final class Thumbnail: @unchecked Sendable {
+    let image: CGImage
+    let pixelWidth: Int, pixelHeight: Int
+    let edited: Bool
+    init(image: CGImage, pixelWidth: Int, pixelHeight: Int, edited: Bool) {
+        (self.image, self.pixelWidth, self.pixelHeight, self.edited) = (image, pixelWidth, pixelHeight, edited)
+    }
+}
+
 private final class ThumbnailCell: NSView {
     let thumb = NSImageView()
     let time = NSTextField(labelWithString: "")
+    /// A pencil in the corner: the screenshot has shapes or a crop.
+    let edited = NSImageView()
 
     init() {
         super.init(frame: .zero)
@@ -225,7 +253,11 @@ private final class ThumbnailCell: NSView {
         time.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         time.textColor = .secondaryLabelColor
         time.alignment = .center
-        for v in [thumb, time] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
+        edited.image = NSImage(systemSymbolName: "pencil.circle.fill", accessibilityDescription: "Edited")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        edited.contentTintColor = .controlAccentColor
+        edited.toolTip = "Edited"
+        for v in [thumb, time, edited] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         NSLayoutConstraint.activate([
             thumb.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
@@ -234,6 +266,8 @@ private final class ThumbnailCell: NSView {
             time.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 2),
             time.leadingAnchor.constraint(equalTo: leadingAnchor),
             time.trailingAnchor.constraint(equalTo: trailingAnchor),
+            edited.topAnchor.constraint(equalTo: thumb.topAnchor, constant: 4),
+            edited.trailingAnchor.constraint(equalTo: thumb.trailingAnchor, constant: -4),
         ])
     }
 
