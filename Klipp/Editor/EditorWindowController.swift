@@ -17,6 +17,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private var scrollView: NSScrollView?
     private var toolbar: EditorToolbar?
     private var history: HistorySidebar?
+    /// Notification observers of the open window; removed on close.
+    private var observers: [NSObjectProtocol] = []
 
     /// What is open: a saved capture, or the in-memory latest capture when autosave is off.
     private var record: CaptureRecord?
@@ -209,22 +211,23 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scroll.contentView = FreeClipView()
         scroll.documentView = canvas.container
         // Screenshots deleted or added outside Klipp (Finder, Trash) show up when Klipp comes forward.
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
-                                               queue: .main) { _ in
+        let center = NotificationCenter.default
+        observers = [center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                        queue: .main) { _ in
             MainActor.assumeIsolated { EditorWindowController.shared.historyChanged() }
-        }
+        }]
         // A resized window fits the image at another zoom, so the smallest zoom follows it.
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll,
-                                               queue: .main) { _ in
+        observers.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: scroll,
+                                            queue: .main) { _ in
             MainActor.assumeIsolated { EditorWindowController.shared.updateZoomLimits() }
-        }
-        NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
-                                               queue: .main) { [weak canvas] _ in
+        })
+        observers.append(center.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
+                                            queue: .main) { [weak canvas, weak scroll] _ in
             MainActor.assumeIsolated {
                 canvas?.zoomChanged()
-                EditorWindowController.shared.toolbar?.setZoom(scroll.magnification)
+                if let scroll { EditorWindowController.shared.toolbar?.setZoom(scroll.magnification) }
             }
-        }
+        })
 
 
         let toolbar = EditorToolbar()
@@ -699,6 +702,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     func windowWillClose(_ notification: Notification) {
         Log.editor.notice("close")
         leaveCurrent()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        // The canvas and its container own each other; cut it so the decoded image is freed.
+        canvas?.container.subviews.forEach { $0.removeFromSuperview() }
+        scrollView?.documentView = nil
         // Release the window, canvas and decoded image (tens of MB for a 5K screenshot).
         window?.contentView = nil
         window?.delegate = nil
