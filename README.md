@@ -81,10 +81,26 @@ screenshot from the history to move an arrow, change a colour or rewrite text. E
 
 ## History
 
+The navigator on the left of the editor lists the screenshots, newest first:
+
+- **Search** (Cmd+F) finds a screenshot by the text on it (read on this Mac in the background, once per
+  screenshot), by your own captions, and by the app and window it was taken from.
+- Each thumbnail shows the time, the size in pixels, the app and window (for screenshots taken since
+  Klipp records it) and a pencil when it has edits.
+- Up and down arrows step through the screenshots, from the list or from the canvas with nothing selected.
+  Space shows the selected screenshot large in Quick Look.
+- Cmd-click or Shift-click selects several: drag them into another app as PNG files, Cmd+C copies them,
+  Delete moves them to the Trash.
+- The right-click menu: Copy, Copy Text, Recapture Same Area (a new shot of exactly the same area, for a
+  before and after), Show in Finder, Move to Trash; with several selected, Stitch Top to Bottom or Side by
+  Side (a new screenshot), and with two, Compare (a slider over the same spot, or side by side; Copy puts
+  the pair on the clipboard as one image).
+
 Screenshots are saved to `~/Documents/Klipp` (change it in Settings):
 
 - `Klipp YYYY-MM-DD HH.MM.SS.png` - the screenshot with annotations, usable from Finder;
-- `.klipp/<name>/original.png` and `annotations.json` - the original and the editable shapes.
+- `.klipp/<name>/original.png` and `annotations.json` - the original and the editable shapes;
+  `source.json` - the app, window and screen area it was taken from; `text.txt` - its recognised text.
 
 Settings can turn saving off (clipboard only), open the editor right after each capture, and move
 screenshots older than 7, 30 or 90 days to the Trash.
