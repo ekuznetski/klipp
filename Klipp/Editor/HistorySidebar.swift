@@ -32,10 +32,11 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         let column = NSTableColumn(identifier: .init("thumb"))
         table.addTableColumn(column)
         table.headerView = nil
-        table.rowHeight = 136
-        table.style = .plain
+        table.rowHeight = 144
+        table.style = .inset  // rounded native selection
         table.intercellSpacing = NSSize(width: 0, height: 6)
-        table.backgroundColor = NSColor(white: 0.09, alpha: 1)
+        table.backgroundColor = NSColor(white: 0.10, alpha: 1)
+        table.floatsGroupRows = false
         thumbnails.countLimit = 200
         table.dataSource = self
         table.delegate = self
@@ -53,6 +54,8 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         let menu = NSMenu()
         menu.delegate = self
         table.menu = menu
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.10, alpha: 1).cgColor  // the search area matches the list
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
@@ -60,8 +63,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
         search.placeholderString = "Search text, app"
-        search.controlSize = .small
-        search.font = .systemFont(ofSize: 11)
+        search.controlSize = .regular
         search.delegate = self
         search.sendsSearchStringImmediately = true
         search.target = self
@@ -69,11 +71,12 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         search.translatesAutoresizingMaskIntoConstraints = false
         addSubview(search)
         NSLayoutConstraint.activate([
-            search.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            search.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            search.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            // Below the window's traffic lights, which sit over the sidebar.
+            search.topAnchor.constraint(equalTo: topAnchor, constant: 38),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor), scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         TextIndex.shared.onIndexed = { [weak self] name in
             guard let self else { return }
@@ -194,7 +197,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .header = rows[row] { 24 } else { 136 }
+        if case .header = rows[row] { 28 } else { 144 }
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { record(at: row) != nil }
@@ -205,19 +208,26 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             let label = NSTextField(labelWithString: title)
             label.font = .systemFont(ofSize: 11, weight: .semibold)
             label.textColor = .secondaryLabelColor
-            return label
+            label.translatesAutoresizingMaskIntoConstraints = false
+            let header = NSView()
+            header.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
+                label.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            ])
+            return header
         }
         let cell = (tableView.makeView(withIdentifier: .init("cell"), owner: nil) as? ThumbnailCell) ?? ThumbnailCell()
         let time = Self.timeFormatter.string(from: record.date)
         if let thumb = thumbnails.object(forKey: record.name as NSString) {
-            cell.thumb.image = NSImage(cgImage: thumb.image, size: .zero)
+            cell.thumb.image = thumb.image
             cell.time.stringValue = "\(time)  \(thumb.pixelWidth)\u{00D7}\(thumb.pixelHeight)"
-            cell.edited.isHidden = !thumb.edited
+            cell.thumb.edited = thumb.edited
             cell.source.stringValue = thumb.source ?? ""
         } else {
             cell.thumb.image = nil
             cell.time.stringValue = time
-            cell.edited.isHidden = true
+            cell.thumb.edited = false
             cell.source.stringValue = ""
             let name = record.name
             DispatchQueue.global(qos: .userInitiated).async {
@@ -316,48 +326,92 @@ private final class Thumbnail: @unchecked Sendable {
 }
 
 private final class ThumbnailCell: NSView {
-    let thumb = NSImageView()
+    let thumb = ThumbView()
     let time = NSTextField(labelWithString: "")
     /// The app and window the screenshot was taken from.
     let source = NSTextField(labelWithString: "")
-    /// A pencil in the corner: the screenshot has shapes or a crop.
-    let edited = NSImageView()
 
     init() {
         super.init(frame: .zero)
         identifier = .init("cell")
-        thumb.imageScaling = .scaleProportionallyUpOrDown
         time.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         time.textColor = .secondaryLabelColor
-        time.alignment = .center
-        edited.image = NSImage(systemSymbolName: "pencil.circle.fill", accessibilityDescription: "Edited")?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
-        edited.contentTintColor = .controlAccentColor
-        edited.toolTip = "Edited"
         source.font = .systemFont(ofSize: 10)
         source.textColor = .tertiaryLabelColor
-        source.alignment = .center
         source.lineBreakMode = .byTruncatingTail
         source.cell?.truncatesLastVisibleLine = true
         source.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [thumb, time, source, edited] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
+        for v in [thumb, time, source] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
+        // One left edge for the image, the captions, the day header and the search field.
         NSLayoutConstraint.activate([
-            thumb.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            thumb.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            thumb.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            thumb.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             thumb.heightAnchor.constraint(equalToConstant: 100),
-            time.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 2),
-            time.leadingAnchor.constraint(equalTo: leadingAnchor),
-            time.trailingAnchor.constraint(equalTo: trailingAnchor),
-            source.topAnchor.constraint(equalTo: time.bottomAnchor, constant: 1),
-            source.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            source.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            edited.topAnchor.constraint(equalTo: thumb.topAnchor, constant: 4),
-            edited.trailingAnchor.constraint(equalTo: thumb.trailingAnchor, constant: -4),
+            time.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 6),
+            time.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            time.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            source.topAnchor.constraint(equalTo: time.bottomAnchor, constant: 2),
+            source.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            source.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
         ])
     }
 
     required init?(coder: NSCoder) { nil }
+}
+
+/// The thumbnail at its own aspect, on the bottom of its box, with a faint edge so dark
+/// screenshots do not merge with the dark list; the "edited" pencil sits on the image's corner.
+private final class ThumbView: NSView {
+    private let imageLayer = CALayer()
+    private let badge = NSImageView()
+
+    var image: CGImage? {
+        didSet { imageLayer.contents = image; needsLayout = true }
+    }
+    var edited = false {
+        didSet { badge.isHidden = !edited }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        imageLayer.cornerRadius = 4
+        imageLayer.masksToBounds = true
+        imageLayer.borderWidth = 1
+        imageLayer.borderColor = NSColor(white: 1, alpha: 0.10).cgColor
+        imageLayer.contentsGravity = .resize
+        imageLayer.minificationFilter = .trilinear
+        layer?.addSublayer(imageLayer)
+        badge.image = NSImage(systemSymbolName: "pencil.circle.fill", accessibilityDescription: "Edited")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        badge.contentTintColor = .controlAccentColor
+        badge.toolTip = "Edited"
+        badge.isHidden = true
+        addSubview(badge)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        var r = bounds
+        if let image, image.width > 0, image.height > 0 {
+            let fit = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
+            let size = CGSize(width: (CGFloat(image.width) * fit).rounded(), height: (CGFloat(image.height) * fit).rounded())
+            // On the bottom of the box: the caption keeps the same gap under every image, and the
+            // spare height of wide shots goes between rows.
+            r = CGRect(x: ((bounds.width - size.width) / 2).rounded(), y: bounds.height - size.height,
+                       width: size.width, height: size.height)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = r
+        CATransaction.commit()
+        badge.frame = CGRect(x: r.maxX - 20, y: r.minY + 4, width: 16, height: 16)
+    }
 }
 
 private final class DeletableTable: NSTableView, @MainActor QLPreviewPanelDataSource {

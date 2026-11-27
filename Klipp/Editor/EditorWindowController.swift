@@ -157,9 +157,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private func build() {
         let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1400, height: 900)
         let frame = screen.insetBy(dx: screen.width * 0.1, dy: screen.height * 0.08)
-        let w = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
+        let w = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.title = "Klipp"
+        // One dark surface: no separate title bar band; the traffic lights sit over the navigator.
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.setFrame(frame, display: false)
@@ -262,17 +265,23 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         }
         canvas.onClose = { [weak w] in w?.performClose(nil) }
 
-        let right = NSStackView(views: [toolbar, scroll])
+        let under = Self.separator()
+        let right = NSStackView(views: [toolbar, under, scroll])
         right.orientation = .vertical
         right.spacing = 0
         right.setHuggingPriority(.defaultLow, for: .horizontal)
-        let split = NSStackView(views: [history, right])
+        let edge = Self.separator()
+        let split = NSStackView(views: [history, edge, right])
         split.orientation = .horizontal
         split.spacing = 0
         split.alignment = .top
         history.widthAnchor.constraint(equalToConstant: 168).isActive = true
         history.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
         right.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
+        edge.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
+        edge.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        under.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+        under.heightAnchor.constraint(equalToConstant: 1).isActive = true
         toolbar.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
         scroll.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
         w.contentView = split
@@ -283,6 +292,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scrollView = scroll
         self.toolbar = toolbar
         self.history = history
+    }
+
+    /// A 1 pt line between the toolbar and the canvas, and between the navigator and the canvas.
+    private static func separator() -> NSBox {
+        let line = NSBox()
+        line.boxType = .separator
+        return line
     }
 
     // MARK: Zoom
