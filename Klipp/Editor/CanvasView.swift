@@ -804,8 +804,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         default: return
         }
         // A closed pen stroke that looks like a rectangle or an ellipse snaps to a clean one.
-        if case .pen = kind, let shape = ShapeRecognizer.recognize(pts) {
-            Log.editor.info("snapped a stroke to \(String(describing: shape), privacy: .public)")
+        let analysis: ShapeRecognizer.Analysis? = { if case .pen = kind { return ShapeRecognizer.analyze(pts) } else { return nil } }()
+        if let analysis { Log.editor.notice("shape check \(analysis.description, privacy: .public)") }
+        if let shape = analysis?.result {
             change(id, live: true) { a in
                 switch shape {
                 case .rectangle(let r): a.kind = .rectangle(r)
