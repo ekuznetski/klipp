@@ -9,8 +9,9 @@ import KlippCore
 final class TextIndex: @unchecked Sendable {
     static let shared = TextIndex()
     private let queue = DispatchQueue(label: "com.ekuznetski.klipp.textindex", qos: .utility)
-    /// Called on the main thread with the screenshot's name once its text is on disk; set once at start.
-    var onIndexed: (@MainActor (String) -> Void)?
+    /// Called on the main thread with the screenshot's name once its text is on disk. Main-actor state:
+    /// set and read on the main thread only (the OCR queue reads it inside its hop to main).
+    @MainActor var onIndexed: ((String) -> Void)?
     private var backfilling = false  // touched on `queue` only
 
     private init() {}
@@ -44,8 +45,7 @@ final class TextIndex: @unchecked Sendable {
             try Data(text.utf8).write(to: record.textURL, options: .atomic)
             Log.store.info("text index: \(record.name, privacy: .public) \(text.count, privacy: .public) chars in \(elapsedMs(since: start), privacy: .public) ms")
             let name = record.name
-            let done = onIndexed
-            DispatchQueue.main.async { MainActor.assumeIsolated { done?(name) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { TextIndex.shared.onIndexed?(name) } }
         } catch {
             Log.store.error("text index: \(record.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
         }
