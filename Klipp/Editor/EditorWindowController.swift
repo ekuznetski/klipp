@@ -207,6 +207,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }
         toolbar.onRedactMode = { [weak canvas] m in canvas?.redactMode = m }
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
+        toolbar.onCopyText = { [weak self] in self?.copyText(nil) }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
         toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
         toolbar.onClear = { [weak canvas] in canvas?.clearAll() }
@@ -415,6 +416,70 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 editor.history?.reload()
                 editor.history?.select(saved)
             } }
+        }
+    }
+
+    /// Recognises the text in the screenshot (in the crop, once applied) and copies it.
+    @objc func copyText(_ sender: Any?) {
+        guard let canvas else { return }
+        let original = canvas.original, region = canvas.model.crop
+        let start = DispatchTime.now().uptimeNanoseconds
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try TextRecognizer.recognize(original, region: region) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let editor = EditorWindowController.shared
+                    switch result {
+                    case .success(let text) where !text.isEmpty:
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        let lines = text.components(separatedBy: "\n").count
+                        Log.editor.notice("copy text: \(lines, privacy: .public) lines in \(elapsedMs(since: start), privacy: .public) ms")
+                        editor.toast(lines == 1 ? "Copied 1 line of text" : "Copied \(lines) lines of text")
+                    case .success:
+                        Log.editor.notice("copy text: none found")
+                        editor.toast("No text found")
+                    case .failure(let error):
+                        Log.editor.error("copy text failed: \(error.localizedDescription, privacy: .public)")
+                        editor.toast("Could not read the text")
+                    }
+                }
+            }
+        }
+    }
+
+    /// A short message over the image that fades away.
+    func toast(_ message: String) {
+        guard let host = scrollView?.superview else { return }
+        let label = NSTextField(labelWithString: message)
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = .white
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
+        box.layer?.cornerRadius = 10
+        box.translatesAutoresizingMaskIntoConstraints = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        host.addSubview(box)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
+            box.centerXAnchor.constraint(equalTo: scrollView!.centerXAnchor),
+            box.bottomAnchor.constraint(equalTo: scrollView!.bottomAnchor, constant: -24),
+        ])
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.3
+            ctx.allowsImplicitAnimation = true
+            box.animator().alphaValue = 1
+        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.4
+                box.animator().alphaValue = 0
+            }, completionHandler: { box.removeFromSuperview() })
         }
     }
 

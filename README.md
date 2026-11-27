@@ -53,6 +53,7 @@ Klipp asks for two permissions, each once:
 | Delete | Delete the selected shapes |
 | Cmd+D | Duplicate the selected shapes, or the last shape drawn |
 | Cmd+C, Cmd+V | Copy, paste shapes |
+| Shift+Cmd+C (or the text button) | Copy the text in the screenshot, recognised on this Mac (in the crop, once applied) |
 | Alt-drag a shape | Move a copy, leaving the original |
 | Shift while drawing | Arrow at 15-degree steps, square rectangle or hiding area |
 | Alt while drawing | Rectangle or hiding area from its centre |

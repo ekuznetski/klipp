@@ -12,6 +12,7 @@ final class EditorToolbar: NSView {
     var onRedactMode: ((RedactMode) -> Void)?
     private let redact = NSSegmentedControl(labels: ["Pixelate", "Solid"], trackingMode: .selectOne, target: nil, action: nil)
     var onCopy: (() -> Void)?
+    var onCopyText: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
     var onClear: (() -> Void)?
@@ -91,6 +92,8 @@ final class EditorToolbar: NSView {
         redact.action = #selector(redactChanged)
         redact.isHidden = true
 
+        let copyText = Self.iconButton("text.viewfinder", "Copy the text in the screenshot (Shift+Cmd+C)")
+        copyText.target = self; copyText.action = #selector(copyTextClicked)
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
         copy.toolTip = "Copy the image with annotations (Cmd+C)"
         undoButton.target = self; undoButton.action = #selector(undoClicked)
@@ -120,7 +123,7 @@ final class EditorToolbar: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         // Tool options come last on the left, so showing or hiding them moves nothing else.
-        let row = NSStackView(views: [tools, colors, sizes, history, penGroup, redact, spacer, zoom, copy])
+        let row = NSStackView(views: [tools, colors, sizes, history, penGroup, redact, spacer, zoom, copyText, copy])
         row.spacing = 16
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -267,6 +270,7 @@ final class EditorToolbar: NSView {
     @objc private func penStyleChanged() { onPenStyle?(PenStyle.allCases[penStyle.indexOfSelectedItem]) }
     @objc private func strengthChanged() { onPenStrength?(strength.doubleValue) }
     @objc private func copyClicked() { onCopy?() }
+    @objc private func copyTextClicked() { onCopyText?() }
     @objc private func redactChanged() { onRedactMode?(RedactMode.allCases[redact.selectedSegment]) }
     @objc private func undoClicked() { onUndo?() }
     @objc private func redoClicked() { onRedo?() }
