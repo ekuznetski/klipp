@@ -150,20 +150,21 @@ final class EditorToolbar: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         // Tool options come last on the left, so showing or hiding them moves nothing else.
-        let history = NSStackView(views: [undoButton, redoButton, clear])
-        history.spacing = 4
-        let zoom = NSStackView(views: [zoomOut, zoomLabel, zoomIn, fit])
-        zoom.spacing = 4
         let sizesDivider = Self.divider(), historyDivider = Self.divider()
-        let row = NSStackView(views: [tools, Self.divider(), colors, sizesDivider, sizes, historyDivider, history,
-                                      penGroup, redact, arrowStyle, spacer, zoom, copyText, copy])
+        // Buttons sit directly in the row, so a narrow window hides them one at a time, keeping
+        // whatever still fits.
+        let row = NSStackView(views: [tools, Self.divider(), colors, sizesDivider, sizes, historyDivider,
+                                      undoButton, redoButton, clear, penGroup, redact, arrowStyle, spacer,
+                                      zoomOut, zoomLabel, zoomIn, fit, copyText, copy])
         row.spacing = 12
+        for v in [undoButton, redoButton, zoomOut, zoomLabel, zoomIn] { row.setCustomSpacing(4, after: v) }
         row.setCustomSpacing(8, after: copyText)
-        // A narrow window drops the groups that have keyboard shortcuts first (zoom, copy text,
-        // undo), then the tool options and sizes; tools, colours and Copy always stay.
+        // What goes first: buttons with keyboard shortcuts (zoom, copy text, clear, redo, undo),
+        // then the tool's options and the sizes; tools, colours and Copy always stay.
         row.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        for (views, priority) in [([zoom], 400), ([copyText], 450), ([historyDivider, history], 500),
-                                  ([penGroup, redact, arrowStyle], 550), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
+        for (views, priority) in [([fit], 400), ([zoomIn], 405), ([zoomLabel], 410), ([zoomOut], 415), ([copyText], 450),
+                                  ([clear], 470), ([redoButton], 480), ([historyDivider, undoButton], 490),
+                                  ([penGroup, redact, arrowStyle], 520), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
             views.forEach { row.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: priority), for: $0) }
         }
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
