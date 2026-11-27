@@ -126,18 +126,6 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.stroke(crop.standardized)
         }
         for a in model.selectedShapes where a.id != editingTextID { drawSelection(a, withHandles: model.selection.count == 1, in: ctx) }
-        if case .cropping? = drag {
-            // A click without a drag removes the crop.
-            if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
-                model.endLive()
-            } else {
-                model.endLive()
-                model.setCrop(nil)
-            }
-            needsDisplay = true
-            onChange?()
-            return
-        }
         if case .marquee(let start, let current, _)? = drag {
             let lw = pixelsPerScreenPoint
             ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
