@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "klipp",
+  "project_id": "d74033bb-9918-49d7-93c5-baffadae1072"
+}
