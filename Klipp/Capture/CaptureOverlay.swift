@@ -120,6 +120,12 @@ final class CaptureOverlayView: NSView {
         sizeLabel.contentsScale = window?.backingScaleFactor ?? 2
     }
 
+    func releaseFrame() {
+        image = nil
+        frozenLayer.contents = nil
+        loupeImage.contents = nil
+    }
+
     func setFrozen(_ image: CGImage) {
         self.image = image
         CATransaction.begin()

@@ -99,7 +99,9 @@ final class CaptureController {
 
     private func close() {
         session += 1
-        overlays.values.forEach { $0.orderOut(nil) }
+        // close(), not orderOut(): AppKit keeps ordered-out windows in its window list, and each
+        // overlay holds a full display frame (about 60 MB on a 5K screen).
+        overlays.values.forEach { $0.overlay.releaseFrame(); $0.close() }
         overlays.removeAll()
         pendingFinish = nil
     }
