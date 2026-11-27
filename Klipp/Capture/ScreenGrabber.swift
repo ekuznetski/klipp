@@ -42,8 +42,19 @@ final class ScreenGrabber {
                     return
                 }
             }
-            guard let content else { return }
-            let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            // Shareable content lists only apps that had a window on screen when it was fetched; a
+            // list fetched while Klipp showed nothing does not contain Klipp, so nothing would be
+            // excluded and the overlay would end up in the frame. Fetch again: the overlay is on
+            // screen now, so Klipp is listed.
+            let pid = ProcessInfo.processInfo.processIdentifier
+            if let cached = content, !cached.applications.contains(where: { $0.processID == pid }) {
+                content = try? await Self.fetch()
+            }
+            guard let content else {
+                displays.forEach { deliver($0, .failure(CocoaError(.featureUnsupported))) }
+                return
+            }
+            let me = content.applications.filter { $0.processID == pid }
             for display in content.displays where displays.contains(display.displayID) {
                 let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
                 let config = SCStreamConfiguration()
