@@ -15,8 +15,12 @@ enum StrokeSmoothing {
         return out
     }
 
-    /// Smooth open path through every point (uniform Catmull-Rom converted to cubic Beziers).
-    static func catmullRomPath(_ points: [CGPoint]) -> CGPath {
+    /// Smooth open path through every point: centripetal Catmull-Rom (alpha 0.5) converted to
+    /// cubic Beziers. Unlike the uniform variant it does not overshoot or loop when neighbouring
+    /// points are unevenly spaced, which happens at the start and end of a smoothed stroke.
+    static func catmullRomPath(_ input: [CGPoint]) -> CGPath {
+        var points: [CGPoint] = []
+        for p in input where p != points.last { points.append(p) }
         let path = CGMutablePath()
         guard let first = points.first else { return path }
         path.move(to: first)
@@ -29,8 +33,19 @@ enum StrokeSmoothing {
             let p1 = points[i]
             let p2 = points[i + 1]
             let p3 = points[min(i + 2, points.count - 1)]
-            let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
-            let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+            let d1 = hypot(p1.x - p0.x, p1.y - p0.y)
+            let d2 = hypot(p2.x - p1.x, p2.y - p1.y)
+            let d3 = hypot(p3.x - p2.x, p3.y - p2.y)
+            let (r1, r2, r3) = (d1.squareRoot(), d2.squareRoot(), d3.squareRoot())
+            var c1 = p1, c2 = p2
+            if d1 > 0 {
+                let k = 2 * d1 + 3 * r1 * r2 + d2, m = 3 * r1 * (r1 + r2)
+                c1 = CGPoint(x: (d1 * p2.x - d2 * p0.x + k * p1.x) / m, y: (d1 * p2.y - d2 * p0.y + k * p1.y) / m)
+            }
+            if d3 > 0 {
+                let k = 2 * d3 + 3 * r3 * r2 + d2, m = 3 * r3 * (r3 + r2)
+                c2 = CGPoint(x: (d3 * p1.x - d2 * p3.x + k * p2.x) / m, y: (d3 * p1.y - d2 * p3.y + k * p2.y) / m)
+            }
             path.addCurve(to: p2, control1: c1, control2: c2)
         }
         return path

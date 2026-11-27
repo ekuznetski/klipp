@@ -18,6 +18,12 @@ enum PenRenderer {
     /// mouse is still down (perfect-freehand closes the end cap differently for a finished stroke).
     static func path(_ points: [CGPoint], style: PenStyle, strength: Double, width: CGFloat,
                      isComplete: Bool) -> (CGPath, Paint) {
+        let points = points.filter { $0.x.isFinite && $0.y.isFinite }
+        if style == .smooth, let p = points.first, points.allSatisfy({ $0 == p }) {
+            // A click with no movement: a round dot as wide as the line.
+            return (CGPath(ellipseIn: CGRect(x: p.x - width / 2, y: p.y - width / 2, width: width, height: width),
+                           transform: nil), .fill)
+        }
         switch style {
         case .smooth:
             let smoothed = StrokeSmoothing.exponential(points, alpha: 1 - 0.92 * strength)
