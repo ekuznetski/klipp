@@ -31,6 +31,7 @@ final class CaptureOutput {
         item.setDataProvider(job, forTypes: [.png, .tiff])
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([item])
+        Clipboard.markOwned()
 
         if CaptureSettings.openEditorAfterCapture {
             EditorWindowController.shared.openUnsaved(image, scale: scale)

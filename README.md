@@ -66,6 +66,10 @@ A shape can be started anywhere in the window: one that reaches past the screens
 caption beside the image, say) enlarges the image, filled with the colour of the screenshot's edge, and
 the image shrinks back when the shape is moved in or deleted. Finished images have rounded corners.
 
+The clipboard follows the editor: opening a screenshot puts it on the clipboard and every edit
+replaces it once you pause. These automatic updates are marked so clipboard history apps do not
+record each one; if you copy something else meanwhile, Klipp leaves it alone until you press Cmd+C.
+
 Shortcuts use physical keys, so they work with any keyboard layout. Shapes stay editable: reopen any
 screenshot from the history to move an arrow, change a colour or rewrite text. Edits save themselves.
 

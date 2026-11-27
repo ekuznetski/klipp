@@ -107,6 +107,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         window?.contentView?.layoutSubtreeIfNeeded()
         fit()
         window?.makeFirstResponder(canvas)
+        // A screenshot opened in the editor is about to be sent somewhere: it goes on the clipboard
+        // now, and follows the edits from here on.
+        scheduleClipboardUpdate(claim: true, delay: 0.05)
     }
 
     private func showWindow() {
@@ -310,12 +313,41 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     // MARK: Saving
 
     private func scheduleSave() {
-        // Edits of a saved capture save themselves; an unsaved one waits for Cmd+S.
-        guard record != nil, let canvas, canvas.model.revision != savedRevision else { return }
+        // Edits of a saved capture save themselves (and update the clipboard on the way); an unsaved
+        // one waits for Cmd+S, but its clipboard image still follows the edits.
+        guard record != nil else { scheduleClipboardUpdate(); return }
+        guard let canvas, canvas.model.revision != savedRevision else { return }
         saveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flushSave() } }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    private var clipboardWork: DispatchWorkItem?
+
+    /// The edited image replaces Klipp's image on the clipboard once edits settle (unsaved captures;
+    /// saved ones do it in `flushSave`). `claim` writes even if the clipboard holds something else.
+    private func scheduleClipboardUpdate(claim: Bool = false, delay: TimeInterval = 0.4) {
+        clipboardWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let canvas = self?.canvas else { return }
+                let shapes = canvas.model.shapes, crop = canvas.model.crop, original = canvas.original, renderer = canvas.renderer
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let flat = renderer.flatten(shapes, original: original, crop: crop),
+                          let png = Self.png(flat, scale: renderer.scale) else { return }
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            // Another screenshot opened meanwhile: this image is stale.
+                            guard EditorWindowController.shared.canvas?.original === original else { return }
+                            Clipboard.update(png: png, claim: claim)
+                        }
+                    }
+                }
+            }
+        }
+        clipboardWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Writes annotations and the flattened PNG of the open capture, in order, off the main thread.
@@ -338,6 +370,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                       let png = Self.png(flat, scale: CGFloat(document.scale)) else { throw CocoaError(.fileWriteUnknown) }
                 try document.encoded().write(to: record.annotationsURL, options: .atomic)
                 try png.write(to: record.pngURL, options: .atomic)
+                DispatchQueue.main.async { MainActor.assumeIsolated { Clipboard.update(png: png) } }
                 Log.editor.info("saved \(record.name, privacy: .public) rev=\(revision, privacy: .public) shapes=\(document.shapes.count, privacy: .public) \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
                 DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.history?.refreshThumbnail(record) } }
             } catch {
@@ -393,10 +426,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         DispatchQueue.global(qos: .userInitiated).async {
             guard let flat = renderer.flatten(shapes, original: original, crop: crop),
                   let png = Self.png(flat, scale: renderer.scale) else { return }
-            DispatchQueue.main.async {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setData(png, forType: .png)
-            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { Clipboard.write(png: png, automatic: false) } }
         }
     }
 
