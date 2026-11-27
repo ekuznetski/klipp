@@ -101,14 +101,13 @@ final class CaptureOverlayView: NSView {
         dimLayer.isHidden = true
         root.addSublayer(dimLayer)
 
-        // Selection and window border: black and white dashes alternate, so it shows on any
-        // background, with or without the dim.
-        for (layer, color, phase) in [(borderShade, NSColor.black, 4.0), (borderLayer, NSColor.white, 0.0)] {
+        // Selection and window border as in Shottr: two solid 1 pt lines, a faint dark one outside
+        // and a light one inside, so it shows on any background without glaring.
+        for (layer, color) in [(borderShade, NSColor.black.withAlphaComponent(0.25)),
+                               (borderLayer, NSColor.white.withAlphaComponent(0.4))] {
             layer.fillColor = nil
             layer.strokeColor = color.cgColor
             layer.lineWidth = 1
-            layer.lineDashPattern = [4, 4]
-            layer.lineDashPhase = phase
             root.addSublayer(layer)
         }
 
@@ -300,9 +299,8 @@ final class CaptureOverlayView: NSView {
             dimLayer.add(fade, forKey: "fade")
         }
         dimLayer.isHidden = hidden
-        let border = highlight.map { CGPath(rect: $0.insetBy(dx: -0.5, dy: -0.5), transform: nil) }
-        borderLayer.path = border
-        borderShade.path = border
+        borderShade.path = highlight.map { CGPath(rect: $0.insetBy(dx: -0.5, dy: -0.5), transform: nil) }
+        borderLayer.path = highlight.map { CGPath(rect: $0.insetBy(dx: 0.5, dy: 0.5), transform: nil) }
 
         guard let highlight, let window = self.window else { sizeLabel.isHidden = true; return }
         let scale = image.map { CGFloat($0.width) / bounds.width } ?? window.backingScaleFactor
