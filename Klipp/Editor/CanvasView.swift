@@ -34,6 +34,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var drag: Drag?
     private var textEditor: NSTextView?
     private var editingTextID: UUID?
+    private var editingBackground = CGRect.null
 
     init(original: CGImage, document: AnnotationDocument) {
         self.original = original
@@ -107,6 +108,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         for a in model.shapes where a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
+        }
+        if let editing = editingText, renderer.bounds(editing).intersects(dirtyRect) {
+            // The text field is transparent: the same background as the finished text goes under it.
+            renderer.drawTextBackground(editing, in: ctx)
         }
         if let crop = model.crop {
             // Outside the crop is dimmed, not hidden, so the crop can be widened again.
@@ -495,6 +500,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     // MARK: Text editing
 
+    /// The text being edited, with the field's current string.
+    private var editingText: Annotation? {
+        guard let tv = textEditor, var a = model.shapes.first(where: { $0.id == editingTextID }),
+              case .text(let origin, _) = a.kind else { return nil }
+        a.kind = .text(origin: origin, string: tv.string)
+        return a
+    }
 
     private func beginTextEdit(_ a: Annotation) {
         guard case .text(let origin, let string) = a.kind else { return }
@@ -505,10 +517,19 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let tv = NSTextView(frame: CGRect(origin: origin, size: CGSize(width: max(200, renderer.bounds(a).width + 40),
                                                                          height: renderer.bounds(a).height)))
         tv.font = font
+        let ink = NSColor(cgColor: renderer.textInk(a).cgColor) ?? .white
+        tv.textColor = ink
+        tv.insertionPointColor = ink
+        tv.drawsBackground = false
+        // Same line height as the renderer, so lines do not shift when editing ends.
+        let line = renderer.textLayout(" ", origin: .zero, fontSize: renderer.fontSize(a)).frame.height
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = line
+        paragraph.maximumLineHeight = line
+        tv.defaultParagraphStyle = paragraph
+        tv.typingAttributes = [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
         tv.string = string
-        tv.textColor = a.color.isLight ? .black : .white
-        tv.backgroundColor = NSColor(cgColor: a.color.cgColor) ?? .systemRed
-        tv.drawsBackground = true
+        editingBackground = renderer.bounds(a)
         tv.isRichText = false
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
@@ -536,7 +557,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
     }
 
-    func textDidChange(_ notification: Notification) { textEditor?.sizeToFit() }
+    func textDidChange(_ notification: Notification) {
+        textEditor?.sizeToFit()
+        // Redraw the background under the field: it follows the text as it grows or shrinks.
+        guard let a = editingText else { return }
+        let rect = renderer.bounds(a)
+        setNeedsDisplay(editingBackground.union(rect).insetBy(dx: -2, dy: -2))
+        editingBackground = rect
+    }
 
     /// Ends text editing. A new text is one undo step, or nothing if it ends empty or cancelled;
     /// an existing text that ends empty is deleted, a cancelled edit changes nothing.

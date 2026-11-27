@@ -49,14 +49,9 @@ public struct AnnotationRenderer: Sendable {
             let radius = min(cornerRadius + w / 2, rect.width / 2, rect.height / 2)
             ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
             ctx.strokePath()
-        case .text(let origin, let string):
-            let layout = textLayout(string, origin: origin, fontSize: fontSize(a))
-            let pill = layout.frame.insetBy(dx: -textPadding, dy: -textPadding / 2)
-            ctx.setFillColor(a.color.cgColor)
-            ctx.addPath(CGPath(roundedRect: pill, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
-            ctx.fillPath()
-            let ink = a.color.isLight ? RGBA(0, 0, 0) : RGBA(1, 1, 1)
-            drawLines(layout, color: ink.cgColor, in: ctx)
+        case .text:
+            guard let layout = drawTextBackground(a, in: ctx) else { return }
+            drawLines(layout, color: textInk(a).cgColor, in: ctx)
         case .pixelate(let r):
             drawPixelated(original, rect: r.standardized.integral, in: ctx)
         case .solid(let r):
@@ -64,6 +59,25 @@ public struct AnnotationRenderer: Sendable {
             ctx.fill(r.standardized)
         }
     }
+
+    /// The rounded background of a text annotation, without the letters. The editor draws this
+    /// under its text field so typing looks the same as the finished text.
+    @discardableResult
+    public func drawTextBackground(_ a: Annotation, in ctx: CGContext) -> TextLayout? {
+        guard case .text(let origin, let string) = a.kind else { return nil }
+        let layout = textLayout(string, origin: origin, fontSize: fontSize(a))
+        ctx.saveGState()
+        ctx.setFillColor(a.color.cgColor)
+        ctx.addPath(CGPath(roundedRect: textBackground(layout), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+        ctx.fillPath()
+        ctx.restoreGState()
+        return layout
+    }
+
+    /// Colour of the letters on a text annotation's background.
+    public func textInk(_ a: Annotation) -> RGBA { a.color.isLight ? RGBA(0, 0, 0) : RGBA(1, 1, 1) }
+
+    func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPadding, dy: -textPadding / 2) }
 
     /// The image with all annotations burned in, cut to `crop` when given.
     public func flatten(_ shapes: [Annotation], original: CGImage, crop: CGRect?) -> CGImage? {
@@ -120,7 +134,7 @@ public struct AnnotationRenderer: Sendable {
                 .boundingBox.insetBy(dx: -w, dy: -w)
         case .rectangle(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
         case .text(let origin, let string):
-            return textLayout(string, origin: origin, fontSize: fontSize(a)).frame.insetBy(dx: -textPadding, dy: -textPadding / 2)
+            return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
         case .pixelate(let r), .solid(let r): return r.standardized
         }
     }
