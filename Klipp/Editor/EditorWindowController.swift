@@ -164,11 +164,15 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scroll.hasVerticalScroller = false
         scroll.hasHorizontalScroller = false
         scroll.allowsMagnification = true
-        scroll.minMagnification = 0.05
         scroll.maxMagnification = 16
         scroll.backgroundColor = NSColor(white: 0.12, alpha: 1)
         scroll.contentView = FreeClipView()
         scroll.documentView = canvas.container
+        // A resized window fits the image at another zoom, so the smallest zoom follows it.
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll,
+                                               queue: .main) { _ in
+            MainActor.assumeIsolated { EditorWindowController.shared.updateZoomLimits() }
+        }
         NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
                                                queue: .main) { [weak canvas] _ in
             MainActor.assumeIsolated {
@@ -258,6 +262,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// centres it. The padding leaves room around it to start a shape outside the image.
     func fit(animated: Bool = false) {
         guard let scrollView, let canvas else { return }
+        updateZoomLimits()
         let available = scrollView.contentView.frame.size
         let target = canvas.visibleFrameInContainer
         guard target.width > 0, target.height > 0, available.width > 0 else { return }
@@ -277,6 +282,19 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             zoomSettled()
         }
         toolbar?.setZoom(min(available.width / area.width, available.height / area.height))
+    }
+
+    /// The image never shrinks to a dot: at the smallest zoom it is half its fitted size, or at
+    /// least 120 points on its longer side, but never has to be larger than fitted.
+    fileprivate func updateZoomLimits() {
+        guard let scrollView, let canvas else { return }
+        let available = scrollView.contentView.frame.size
+        let target = canvas.visibleFrameInContainer
+        guard target.width > 0, target.height > 0, available.width > 0, available.height > 0 else { return }
+        let fitted = min(1, available.width / (target.width + 120), available.height / (target.height + 120))
+        let readable = 120 / max(target.width, target.height)
+        scrollView.minMagnification = min(fitted, max(fitted / 2, readable))
+        Log.editor.info("zoom limits min=\(scrollView.minMagnification, privacy: .public) max=\(scrollView.maxMagnification, privacy: .public)")
     }
 
     /// Zoom around the visible centre, so the area being looked at stays in view; animated.
@@ -592,17 +610,6 @@ private final class ZoomingScrollView: NSScrollView {
 /// wide work area around it; nothing pulls it back to the centre mid-zoom. Opening and Fit centre it.
 private final class FreeClipView: NSClipView {
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
-        // AppKit asks with an infinite origin to learn how far the view can scroll, so the answer must
-        // be a real edge: the view stays on the document, and a view larger than the document may put
-        // it anywhere inside.
-        let doc = documentRect
-        var r = proposed
-        r.origin.x = Self.clamp(r.origin.x, doc.minX, doc.maxX - r.width)
-        r.origin.y = Self.clamp(r.origin.y, doc.minY, doc.maxY - r.height)
-        return r
-    }
-
-    private static func clamp(_ v: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat {
-        min(max(v, min(a, b)), max(a, b))
+        ViewLimits.constrain(proposed, document: documentRect)
     }
 }
