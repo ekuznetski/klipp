@@ -13,7 +13,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var tool: Tool = .arrow {
         didSet {
             if tool == .eyedropper, oldValue != .eyedropper { toolBeforeEyedropper = oldValue }
-            if tool == .crop, oldValue != .crop { toolBeforeCrop = oldValue }
+            if tool == .crop, oldValue != .crop { toolBeforeCrop = oldValue; cropOnEntry = model.crop }
             if (tool == .crop) != (oldValue == .crop) {
                 // Entering crop mode shows the whole image with the frame; leaving it applies the crop.
                 needsDisplay = true
@@ -22,8 +22,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if oldValue == .eyedropper || tool == .eyedropper { setNeedsDisplay(sampleRect); sampleRect = .null }
         }
     }
-    /// Enter or Esc in crop mode returns to the tool used before it.
+    /// Enter, a double-click or Esc in crop mode returns to the tool used before it.
     private(set) var toolBeforeCrop: Tool = .arrow
+    /// The crop when crop mode was entered; Esc returns to it.
+    private var cropOnEntry: CGRect?
     /// Crop mode entered (true) or left, applying the crop (false); the window refits the view.
     var onCropModeChange: ((Bool) -> Void)?
     /// What the view shows: the crop once applied, otherwise the whole canvas.
@@ -392,7 +394,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                     drag = .cropResize(from: crop, edges: h.1)
                     return
                 }
-                if crop.contains(p) { drag = .cropMove(last: p); return }
+                if crop.contains(p) {
+                    // A double-click inside the frame applies it.
+                    if event.clickCount == 2 { onToolKey?(toolBeforeCrop); return }
+                    drag = .cropMove(last: p)
+                    return
+                }
             }
             drag = .cropping(start: p)
             return
@@ -552,7 +559,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         duplicateOnDrag = false
         if case .cropMove? = drag { model.endLive(); changed(); return }
         if case .cropResize? = drag {
-            if let crop = model.crop, crop.width < 4 * renderer.scale || crop.height < 4 * renderer.scale {
+            if let crop = model.crop, CropGeometry.clamped(crop, to: canvasRect, scale: renderer.scale) == nil {
                 model.cancelLive()
             } else {
                 model.endLive()
@@ -563,7 +570,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         if case .cropping? = drag {
             // A click without a drag removes the crop.
-            if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
+            if let crop = model.crop, CropGeometry.clamped(crop, to: canvasRect, scale: renderer.scale) != nil {
                 model.endLive()
             } else {
                 model.endLive()
@@ -673,8 +680,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 8 where event.modifierFlags.contains(.control): copy(nil)  // Ctrl+C, same as Cmd+C
-        case 36 where tool == .crop, 76 where tool == .crop, 53 where tool == .crop:
-            onToolKey?(toolBeforeCrop)  // Enter or Esc applies the crop
+        case 36 where tool == .crop, 76 where tool == .crop:
+            onToolKey?(toolBeforeCrop)  // Enter applies the crop
+        case 53 where tool == .crop:
+            // Esc cancels: back to the crop as it was on entry, then leave crop mode.
+            if model.crop != cropOnEntry { model.setCrop(cropOnEntry); changed() }
+            onToolKey?(toolBeforeCrop)
         case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
         case 51, 117: deleteSelection()
         // Up and down with nothing selected step through the history: the next older or newer screenshot.
