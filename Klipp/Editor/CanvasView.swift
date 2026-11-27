@@ -66,6 +66,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var holdTimer: Timer?
     private var holdAnchor = CGPoint.zero
     private var penStraight = false
+    /// While straightened: the part of the stroke kept as drawn, and where the straight part starts.
+    private var straightPrefix: [CGPoint] = []
+    private var straightFrom = CGPoint.zero
     private var duplicateOnDrag = false
     private var textEditor: NSTextView?
     private var editingTextID: UUID?
@@ -783,23 +786,26 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .pen(let p, _, _, _), .marker(let p): pts = p
         default: return
         }
-        guard let first = pts.first, let last = pts.last,
-              hypot(last.x - first.x, last.y - first.y) > 10 * renderer.scale else { return }
+        // A roughly straight stroke becomes a line from its start; a complex one keeps its shape and
+        // only its last stretch, after the last turn, becomes straight.
+        let k = StraightLine.straightTailStart(pts, tolerance: { [scale = renderer.scale] in max(6 * scale, $0 * 0.08) })
+        guard let last = pts.last, hypot(last.x - pts[k].x, last.y - pts[k].y) > 10 * renderer.scale else { return }
+        straightPrefix = Array(pts[..<k])
+        straightFrom = pts[k]
         penStraight = true
+        Log.editor.info("straighten from point \(k, privacy: .public) of \(pts.count, privacy: .public)")
         straighten(id, to: last, snap: NSEvent.modifierFlags.contains(.shift))
     }
 
     private func straighten(_ id: UUID, to p: CGPoint, snap: Bool) {
         change(id, live: true) { a in
             switch a.kind {
-            case .pen(let pts, let s, let k, let v):
-                guard let first = pts.first else { return }
-                let end = StraightLine.end(from: first, to: p, snap: snap)
-                a.kind = .pen(points: StraightLine.points(from: first, to: end, spacing: 2 * renderer.scale),
+            case .pen(_, let s, let k, let v):
+                let end = StraightLine.end(from: straightFrom, to: p, snap: snap)
+                a.kind = .pen(points: straightPrefix + StraightLine.points(from: straightFrom, to: end, spacing: 2 * renderer.scale),
                               style: s, strength: k, penVersion: v)
-            case .marker(let pts):
-                guard let first = pts.first else { return }
-                a.kind = .marker(points: [first, StraightLine.end(from: first, to: p, snap: snap)])
+            case .marker:
+                a.kind = .marker(points: straightPrefix + [straightFrom, StraightLine.end(from: straightFrom, to: p, snap: snap)])
             default: break
             }
         }

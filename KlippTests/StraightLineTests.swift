@@ -25,4 +25,25 @@ struct StraightLineTests {
     @Test func withoutSnapTheEndIsTheCursor() {
         #expect(StraightLine.end(from: .zero, to: CGPoint(x: 13, y: 7), snap: false) == CGPoint(x: 13, y: 7))
     }
+
+    private let tol: (CGFloat) -> CGFloat = { max(6, $0 * 0.08) }
+
+    @Test func aRoughlyStraightStrokeIsStraightFromItsStart() {
+        let pts = (0...50).map { CGPoint(x: CGFloat($0) * 6, y: CGFloat($0 % 3)) }
+        #expect(StraightLine.straightTailStart(pts, tolerance: tol) == 0)
+    }
+
+    @Test func aComplexStrokeStraightensOnlyAfterItsLastTurn() {
+        // Right 200, then down 150: the last stretch starts at the corner.
+        let right = (0...20).map { CGPoint(x: CGFloat($0) * 10, y: 0) }
+        let down = (1...15).map { CGPoint(x: 200, y: CGFloat($0) * 10) }
+        let pts = right + down
+        let k = StraightLine.straightTailStart(pts, tolerance: tol)
+        #expect(k >= 18 && k <= 21, "starts near the corner, got \(k)")
+    }
+
+    @Test func aLoopIsNotStraight() {
+        let loop = (0...60).map { i -> CGPoint in let a = Double(i) / 60 * 2 * .pi; return CGPoint(x: 100 * cos(a), y: 100 * sin(a)) }
+        #expect(StraightLine.straightTailStart(loop, tolerance: tol) > 40)
+    }
 }
