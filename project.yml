@@ -1,0 +1,28 @@
+name: Klipp
+options:
+  bundleIdPrefix: com.ekuznetski
+  deploymentTarget:
+    macOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: B298KM44TA
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: 0191D210E07C96063640CEF712052B176CA99A2C # Apple Development: e.kuznetski (72X5FN8R2T)
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  Klipp:
+    type: application
+    platform: macOS
+    sources: [Klipp]
+    info:
+      path: Klipp/Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        NSHumanReadableCopyright: ""
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ekuznetski.klipp
+        GENERATE_INFOPLIST_FILE: NO
