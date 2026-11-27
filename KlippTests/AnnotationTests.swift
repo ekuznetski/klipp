@@ -269,9 +269,10 @@ struct AnnotationTests {
         let box = CGRect(x: 0, y: 0, width: 100, height: 40)
         #expect(renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 20)) == nil)
         let below = renderer.tailPath(box: box, tip: CGPoint(x: 50, y: 100))!
-        #expect(below.boundingBox.minY == 40 && below.boundingBox.maxY == 100, "base on the bottom side")
+        #expect(abs(below.boundingBox.maxY - 100) < 0.01, "reaches the tip")
+        #expect(below.boundingBox.minY >= 0 && below.boundingBox.minY < 40, "starts inside the background")
         let right = renderer.tailPath(box: box, tip: CGPoint(x: 200, y: 10))!
-        #expect(right.boundingBox.minX == 100, "base on the right side")
+        #expect(abs(right.boundingBox.maxX - 200) < 0.01 && right.boundingBox.minX < 100)
     }
 
     @Test func documentsWithoutTailsStillDecode() throws {

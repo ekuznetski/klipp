@@ -72,8 +72,12 @@ public struct AnnotationRenderer: Sendable {
         ctx.saveGState()
         ctx.setFillColor(a.color.cgColor)
         ctx.addPath(CGPath(roundedRect: box, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
-        if let tip = a.tail, let tail = tailPath(box: box, tip: tip) { ctx.addPath(tail) }
         ctx.fillPath()
+        // Filled on its own: in one path the overlap with the background would cancel out.
+        if let tip = a.tail, let tail = tailPath(box: box, tip: tip) {
+            ctx.addPath(tail)
+            ctx.fillPath()
+        }
         ctx.restoreGState()
         return layout
     }
@@ -89,26 +93,31 @@ public struct AnnotationRenderer: Sendable {
         return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
     }
 
-    /// A comic-style tail from the side of `box` facing `tip`: a triangle whose base sits on the
-    /// straight part of that side, next to the point nearest the tip. Nil when the tip is inside.
+    /// A comic-style tail from `box` to `tip`: a wedge whose base lies inside the background,
+    /// across the line from the box centre to the tip, so it grows out of the background without a
+    /// seam on any side; its sides curve in slightly towards a sharp tip. Nil when the tip is inside.
     public func tailPath(box: CGRect, tip: CGPoint) -> CGPath? {
         guard !box.contains(tip) else { return nil }
-        let dx = tip.x < box.minX ? tip.x - box.minX : tip.x > box.maxX ? tip.x - box.maxX : 0
-        let dy = tip.y < box.minY ? tip.y - box.minY : tip.y > box.maxY ? tip.y - box.maxY : 0
-        let r = min(cornerRadius, box.width / 2, box.height / 2)
-        let path = CGMutablePath()
-        if abs(dx) >= abs(dy) {
-            // Left or right side.
-            let x = dx < 0 ? box.minX : box.maxX
-            let half = max(0, min(8 * scale, (box.height - 2 * r) / 2))
-            let y = min(max(tip.y, box.minY + r + half), box.maxY - r - half)
-            path.addLines(between: [CGPoint(x: x, y: y - half), tip, CGPoint(x: x, y: y + half)])
-        } else {
-            let y = dy < 0 ? box.minY : box.maxY
-            let half = max(0, min(8 * scale, (box.width - 2 * r) / 2))
-            let x = min(max(tip.x, box.minX + r + half), box.maxX - r - half)
-            path.addLines(between: [CGPoint(x: x - half, y: y), tip, CGPoint(x: x + half, y: y)])
+        let c = CGPoint(x: box.midX, y: box.midY)
+        let dx = tip.x - c.x, dy = tip.y - c.y
+        let length = hypot(dx, dy)
+        guard length > 0 else { return nil }
+        // Unit vectors along the tail and across it.
+        let ux = dx / length, uy = dy / length
+        let nx = -uy, ny = ux
+        // Base half-width: a good part of the background's height, never wider than it allows.
+        let half = min(box.height * 0.5, box.width * 0.35, 22 * scale)
+        let b1 = CGPoint(x: c.x + nx * half, y: c.y + ny * half)
+        let b2 = CGPoint(x: c.x - nx * half, y: c.y - ny * half)
+        // Control points pulled a little towards the axis make the sides concave.
+        func control(_ b: CGPoint, _ sign: CGFloat) -> CGPoint {
+            let m = CGPoint(x: (b.x + tip.x) / 2, y: (b.y + tip.y) / 2)
+            return CGPoint(x: m.x - sign * nx * half * 0.2, y: m.y - sign * ny * half * 0.2)
         }
+        let path = CGMutablePath()
+        path.move(to: b1)
+        path.addQuadCurve(to: tip, control: control(b1, 1))
+        path.addQuadCurve(to: b2, control: control(b2, -1))
         path.closeSubpath()
         return path
     }
