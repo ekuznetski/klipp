@@ -140,6 +140,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         work = work.integral
         guard canvas != canvasRect || work != bounds else { return }
+        Log.editor.info("layout canvas=\(String(describing: canvas.integral), privacy: .public) work=\(String(describing: work), privacy: .public) recenter=\(recenter, privacy: .public) fits=\(fits.x, privacy: .public),\(fits.y, privacy: .public) zoom=\(self.enclosingScrollView?.magnification ?? 0, privacy: .public)")
         let before = clip.map { convert(CGPoint.zero, to: $0) }
         canvasRect = canvas
         let s = renderer.scale
@@ -365,6 +366,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = point(event)
+        let hit = model.shape(at: p, renderer: renderer)
+        Log.editor.info("mouseDown tool=\(self.tool.rawValue, privacy: .public) at=\(Int(p.x), privacy: .public),\(Int(p.y), privacy: .public) window=\(Int(event.locationInWindow.x), privacy: .public),\(Int(event.locationInWindow.y), privacy: .public) canvas=\(String(describing: self.canvasRect), privacy: .public) hit=\(hit.map { String(describing: $0.kind).prefix(40) } ?? "none", privacy: .public) selected=\(self.model.selection.count, privacy: .public)")
         if textEditor != nil { commitText(); return }
         if tool == .eyedropper {
             if let c = RGBA.pixel(original, at: p) { onPickColor?(c) }
