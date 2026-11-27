@@ -137,10 +137,18 @@ final class EditorToolbar: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         // Tool options come last on the left, so showing or hiding them moves nothing else.
-        let row = NSStackView(views: [tools, Self.divider(), colors, Self.divider(), sizes, Self.divider(), history,
+        let sizesDivider = Self.divider(), historyDivider = Self.divider()
+        let row = NSStackView(views: [tools, Self.divider(), colors, sizesDivider, sizes, historyDivider, history,
                                       penGroup, redact, spacer, zoom, copyText, copy])
         row.spacing = 12
         row.setCustomSpacing(8, after: copyText)
+        // A narrow window drops the groups that have keyboard shortcuts first (zoom, copy text,
+        // undo), then the tool options and sizes; tools, colours and Copy always stay.
+        row.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        for (views, priority) in [([zoom], 400), ([copyText], 450), ([historyDivider, history], 500),
+                                  ([penGroup, redact], 550), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
+            views.forEach { row.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: priority), for: $0) }
+        }
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)

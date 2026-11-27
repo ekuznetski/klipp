@@ -166,6 +166,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.setFrame(frame, display: false)
+        // The navigator, the tools, the colours and Copy still fit; everything else folds away.
+        w.contentMinSize = CGSize(width: 920, height: 480)
 
         let blank = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
