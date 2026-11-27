@@ -720,19 +720,22 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         textEditor = nil
         editingTextID = nil
         tv.removeFromSuperview()
-        let text = tv.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Kept exactly as typed, so the background does not change size when editing ends; only a
+        // text with nothing but spaces and line breaks counts as empty.
+        let text = tv.string
+        let isEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let setText: (inout Annotation) -> Void = { a in
             if case .text(let o, _) = a.kind { a.kind = .text(origin: o, string: text) }
         }
         if model.isLive {
-            if cancel || text.isEmpty {
+            if cancel || isEmpty {
                 model.cancelLive()
             } else {
                 model.preview { shapes in if let i = shapes.firstIndex(where: { $0.id == id }) { setText(&shapes[i]) } }
                 model.endLive()
             }
         } else if !cancel {
-            if text.isEmpty { model.delete(id) } else { model.update(id, setText) }
+            if isEmpty { model.delete(id) } else { model.update(id, setText) }
         }
         needsDisplay = true
         window?.makeFirstResponder(self)
