@@ -1,6 +1,11 @@
 import AppKit
 import KlippCore
 
+enum CaptureSettings {
+    static let dimKey = "dimWhileSelecting"
+    static var dimWhileSelecting: Bool { UserDefaults.standard.object(forKey: dimKey) as? Bool ?? true }
+}
+
 /// Borderless panel covering one screen. Non-activating so it takes keys (Esc) without bringing
 /// Klipp to the front and without a focus change animation.
 final class CaptureOverlayWindow: NSPanel {
@@ -19,6 +24,7 @@ final class CaptureOverlayWindow: NSPanel {
         isReleasedWhenClosed = false
         animationBehavior = .none
         contentView = overlay
+        acceptsMouseMovedEvents = true
         setFrame(screen.frame, display: false)
     }
 
@@ -56,7 +62,6 @@ final class CaptureOverlayView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         guard let root = layer else { return }
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
@@ -67,6 +72,7 @@ final class CaptureOverlayView: NSView {
         dimLayer.frame = bounds
         dimLayer.fillColor = NSColor.black.withAlphaComponent(0.35).cgColor
         dimLayer.fillRule = .evenOdd
+        dimLayer.isHidden = !CaptureSettings.dimWhileSelecting
         root.addSublayer(dimLayer)
 
         borderLayer.fillColor = nil
@@ -80,7 +86,6 @@ final class CaptureOverlayView: NSView {
         sizeLabel.backgroundColor = NSColor.black.withAlphaComponent(0.7).cgColor
         sizeLabel.cornerRadius = 4
         sizeLabel.alignmentMode = .center
-        sizeLabel.contentsScale = scale
         sizeLabel.isHidden = true
         root.addSublayer(sizeLabel)
 
@@ -115,6 +120,11 @@ final class CaptureOverlayView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        sizeLabel.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
     func setFrozen(_ image: CGImage) {
         self.image = image
         CATransaction.begin()
@@ -133,7 +143,9 @@ final class CaptureOverlayView: NSView {
         trackingArea = area
     }
 
-    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
+    // AppKit's default cursorUpdate would reset the cursor to the arrow; the crosshair is set
+    // explicitly on every mouse event instead.
+    override func cursorUpdate(with event: NSEvent) {}
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
 
     override func mouseMoved(with event: NSEvent) {
@@ -146,11 +158,13 @@ final class CaptureOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         dragStart = point(event)
         selection = .null
+        NSCursor.crosshair.set()
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let start = dragStart else { return }
         let p = point(event)
+        NSCursor.crosshair.set()
         if hypot(p.x - start.x, p.y - start.y) > Self.clickSlop {
             selection = CaptureGeometry.dragRect(from: start, to: p, bounds: bounds)
             hoveredWindow = nil
@@ -160,6 +174,10 @@ final class CaptureOverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         defer { dragStart = nil }
+        // The release point can differ from the last drag event: rebuild the rect from it.
+        if let start = dragStart, !selection.isNull {
+            selection = CaptureGeometry.dragRect(from: start, to: point(event), bounds: bounds)
+        }
         if !selection.isNull, selection.width >= 1, selection.height >= 1 {
             onFinish(selection)
         } else if let window = windows.first(where: { $0.contains(point(event)) }) {

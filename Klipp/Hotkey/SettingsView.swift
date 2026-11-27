@@ -27,6 +27,7 @@ struct SettingsView: View {
     private let controller = HotkeyController.shared
     @State private var launch = LaunchAtLoginModel()
     @State private var hotkeyMessage: String?
+    @AppStorage(CaptureSettings.dimKey) private var dimWhileSelecting = true
 
     var body: some View {
         Form {
@@ -56,6 +57,8 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            Toggle("Dim the screen while selecting", isOn: $dimWhileSelecting)
 
             Toggle("Launch at login", isOn: Binding(get: { launch.isOn }, set: { launch.set($0) }))
             if launch.status == .requiresApproval {

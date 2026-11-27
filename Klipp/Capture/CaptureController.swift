@@ -7,15 +7,34 @@ final class CaptureController {
     private let grabber = ScreenGrabber()
     private var overlays: [CGDirectDisplayID: CaptureOverlayWindow] = [:]
     private var pendingFinish: (CGDirectDisplayID, CGRect)?
-    private var previousApp: NSRunningApplication?
+    /// Incremented per capture so frames from a cancelled capture never reach a newer one.
+    private var session = 0
+    private var askingPermission = false
 
-    init() { grabber.refresh() }
+    init() {
+        BackgroundCursor.enable()
+        // Enumerating screen content before permission is granted would trigger the system prompt
+        // before Klipp has explained why it needs it.
+        if CGPreflightScreenCaptureAccess() { grabber.refresh() }
+        // A display added, removed or rescaled mid-capture would make the overlays and frames
+        // disagree; cancel instead of producing a wrong crop.
+        grabber.onScreensChanged = { [weak self] in self?.close() }
+        // Switching apps (Cmd+Tab) takes the keyboard away from the overlay, so Esc would no longer
+        // reach it: end the capture instead of leaving the screen dimmed.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.isCapturing == true { self?.close() } }
+        }
+    }
 
     var isCapturing: Bool { !overlays.isEmpty }
 
     func start() {
-        guard !isCapturing else { return }
-        guard CapturePermission.ensureGranted() else { return }
+        guard !isCapturing, !askingPermission else { return }
+        askingPermission = true
+        let granted = CapturePermission.ensureGranted()
+        askingPermission = false
+        guard granted else { return }
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
         // frames replace the live view a moment later, before anything on screen can change.
@@ -34,19 +53,26 @@ final class CaptureController {
             window.orderFrontRegardless()
         }
         let mouse = NSEvent.mouseLocation
-        let active = NSScreen.screens.first { $0.frame.contains(mouse) }?.displayID
-        if let active, let window = overlays[active] {
+        let active = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.displayID
+            ?? NSScreen.main?.displayID
+        if let window = active.flatMap({ overlays[$0] }) ?? overlays.values.first {
             window.makeKey()
             window.makeFirstResponder(window.overlay)
         }
-        // macOS only lets the active app change the cursor, so Klipp takes focus for the
-        // duration of the capture and hands it back to the previous app when done.
-        previousApp = NSWorkspace.shared.frontmostApplication
-        NSApp.activate()
         NSCursor.crosshair.set()
 
-        grabber.grabAll { [weak self] id, image in
-            guard let self, let window = self.overlays[id] else { return }
+        session += 1
+        let current = session
+        grabber.grabAll(Set(overlays.keys)) { [weak self] id, result in
+            guard let self, self.session == current, let window = self.overlays[id] else { return }
+            let image: CGImage
+            switch result {
+            case .success(let frame): image = frame
+            case .failure(let error):
+                self.close()
+                Self.report(error)
+                return
+            }
             window.overlay.setFrozen(image)
             if let (pid, rect) = self.pendingFinish, pid == id {
                 self.pendingFinish = nil
@@ -68,15 +94,24 @@ final class CaptureController {
         let scale = CGFloat(image.width) / window.overlay.bounds.width
         close()
         guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
-        Clipboard.copy(cropped, scale: scale)
+        // The overlay is already gone; PNG encoding of a large crop takes tens of milliseconds and
+        // must not keep the screen frozen.
+        Task.detached(priority: .userInitiated) { Clipboard.copy(cropped, scale: scale) }
     }
 
     private func close() {
+        session += 1
         overlays.values.forEach { $0.orderOut(nil) }
         overlays.removeAll()
         pendingFinish = nil
-        if let app = previousApp, app != NSRunningApplication.current { app.activate() }
-        previousApp = nil
+    }
+
+    private static func report(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "Klipp could not capture the screen"
+        alert.informativeText = error.localizedDescription
+        NSApp.activate()
+        alert.runModal()
     }
 
     /// Normal app windows on screen, front to back, in CoreGraphics global coordinates.

@@ -20,6 +20,7 @@ final class HotkeyController {
     @ObservationIgnored private var carbon: CarbonHotkey!
     @ObservationIgnored private var onCapture: (@MainActor () -> Void)?
     @ObservationIgnored private var pollTimer: Timer?
+    @ObservationIgnored private var tapFailedWhileTrusted = false
     @ObservationIgnored private var recordCallback: (@MainActor (HotkeyRecorder.Outcome) -> Void)?
     @ObservationIgnored private var recordMonitor: Any?
     @ObservationIgnored private let log = Logger(subsystem: "com.ekuznetski.klipp", category: "hotkey")
@@ -54,14 +55,19 @@ final class HotkeyController {
     private func fire() { onCapture?() }
 
     private func applyMode() {
-        if AXIsProcessTrusted(), tap.start(hotkey: hotkey) {
+        let trusted = AXIsProcessTrusted()
+        if !trusted { tapFailedWhileTrusted = false }
+        if trusted, !tapFailedWhileTrusted, tap.start(hotkey: hotkey) {
             carbon.unregister()
             mode = .eventTap
-            stopPolling()
             AccessibilityExplanationWindow.shared.close()
             if isRecording { attachRecorder() }
+            startPolling()
             return
         }
+        // A stale grant (trusted, but the tap cannot be created) is not retried every tick; it is
+        // retried once the trust state changes.
+        if trusted { tapFailedWhileTrusted = true }
         if mode == .eventTap { tap.stop() }
         mode = .carbon
         if !isRecording { carbon.register(hotkey) }
@@ -74,20 +80,26 @@ final class HotkeyController {
 
     private func startPolling() {
         guard pollTimer == nil else { return }
+        // Runs for the app's lifetime: picks up a new Accessibility grant and also a revoked one,
+        // which would otherwise leave a dead tap and no fallback. One trust check every 2 s.
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
             MainActor.assumeIsolated {
                 let controller = HotkeyController.shared
-                if AXIsProcessTrusted() {
+                let trusted = AXIsProcessTrusted()
+                switch controller.mode {
+                case .eventTap where !trusted:
+                    controller.log.info("Accessibility revoked, falling back to Carbon")
+                    controller.applyMode()
+                case .carbon where trusted && !controller.tapFailedWhileTrusted:
                     controller.log.info("Accessibility granted, switching to the event tap")
                     controller.applyMode()
+                case .carbon where !trusted && controller.tapFailedWhileTrusted:
+                    controller.tapFailedWhileTrusted = false
+                default: break
                 }
             }
         }
-    }
-
-    private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        pollTimer?.tolerance = 1
     }
 
     // MARK: Recording

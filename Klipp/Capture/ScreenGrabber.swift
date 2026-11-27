@@ -8,31 +8,43 @@ import AppKit
 final class ScreenGrabber {
     private var content: SCShareableContent?
     private var refreshTask: Task<Void, Never>?
+    var onScreensChanged: (() -> Void)?
 
     init() {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated {
+                self?.refresh()
+                self?.onScreensChanged?()
+            }
         }
     }
 
     func refresh() {
-        refreshTask = Task {
-            content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        }
+        content = nil
+        refreshTask = Task { content = try? await Self.fetch() }
     }
 
-    /// Starts one capture per display, in parallel. Each result is delivered as soon as it is ready,
-    /// keyed by display id.
-    func grabAll(_ deliver: @escaping @MainActor (CGDirectDisplayID, CGImage) -> Void) {
+    private static func fetch() async throws -> SCShareableContent {
+        try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    }
+
+    /// Starts one capture per display in `displays`, in parallel. Each result (image or error) is
+    /// delivered as soon as it is ready. The cached content is refetched when it does not cover
+    /// every requested display (a display was just connected).
+    func grabAll(_ displays: Set<CGDirectDisplayID>,
+                 _ deliver: @escaping @MainActor (CGDirectDisplayID, Result<CGImage, Error>) -> Void) {
         Task {
-            if content == nil { await refreshTask?.value }
-            if content == nil {
-                content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            await refreshTask?.value
+            if content.map({ !displays.isSubset(of: Set($0.displays.map(\.displayID))) }) ?? true {
+                do { content = try await Self.fetch() } catch {
+                    displays.forEach { deliver($0, .failure(error)) }
+                    return
+                }
             }
             guard let content else { return }
             let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            for display in content.displays {
+            for display in content.displays where displays.contains(display.displayID) {
                 let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
                 let config = SCStreamConfiguration()
                 let scale = CGFloat(filter.pointPixelScale)
@@ -42,8 +54,10 @@ final class ScreenGrabber {
                 config.captureResolution = .best
                 let id = display.displayID
                 Task {
-                    if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
-                        deliver(id, image)
+                    do {
+                        deliver(id, .success(try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)))
+                    } catch {
+                        deliver(id, .failure(error))
                     }
                 }
             }

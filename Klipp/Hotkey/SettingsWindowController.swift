@@ -24,4 +24,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         HotkeyController.shared.cancelRecording()
     }
+
+    // While recording, every key is intercepted system-wide: stop as soon as the window is not the
+    // one the user is typing into, otherwise the keyboard would be dead in other apps.
+    func windowDidResignKey(_ notification: Notification) {
+        HotkeyController.shared.cancelRecording()
+    }
 }
