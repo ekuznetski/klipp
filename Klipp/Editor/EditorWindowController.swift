@@ -10,6 +10,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     static let shared = EditorWindowController()
 
     private var window: NSWindow?
+    private var openGeneration = 0
     var isOpen: Bool { window?.isVisible == true }
     private var canvas: CanvasView?
     private var scrollView: NSScrollView?
@@ -47,6 +48,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     func open(_ record: CaptureRecord) {
         leaveCurrent()
+        // Quick clicks through the history decode in order; only the last one is shown.
+        openGeneration += 1
+        let generation = openGeneration
         let url = record.originalURL, annotations = record.annotationsURL
         // Decoding a 5K PNG takes tens of milliseconds: off the main thread, after pending writes.
         saveQueue.async {
@@ -56,6 +60,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             let document = (try? AnnotationDocument.decode(data, fallbackScale: scale)) ?? AnnotationDocument(scale: scale)
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
+                guard editor.openGeneration == generation else { return }
                 editor.record = record
                 editor.show(original: original, document: document)
                 editor.history?.select(record)
@@ -65,6 +70,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     func openUnsaved(_ image: CGImage, scale: CGFloat) {
         leaveCurrent()
+        openGeneration += 1
         record = nil
         let document = unsaved.flatMap { $0.image === image ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
         show(original: image, document: document)
@@ -80,8 +86,16 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func show(original: CGImage, document: AnnotationDocument) {
+        let switching = window?.isVisible == true
         showWindow()
         guard let canvas else { return }
+        if switching, let layer = scrollView?.layer {
+            // Another screenshot replaces the open one: a short cross-fade instead of a cut.
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.15
+            layer.add(fade, forKey: "switch")
+        }
         canvas.load(original: original, document: document)
         savedRevision = canvas.model.revision
         toolbar?.setHistory(canUndo: false, canRedo: false)
@@ -178,7 +192,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             switch action {
             case .zoomIn: self?.zoomIn(nil)
             case .zoomOut: self?.zoomOut(nil)
-            case .fit: self?.fit()
+            case .fit: self?.fit(animated: true)
             case .actual: self?.zoomToActualSize(nil)
             }
         }
@@ -218,33 +232,52 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     /// Fits the image (with any canvas added past it) in the window, never above actual size, and
     /// centres it. The padding leaves room around it to start a shape outside the image.
-    func fit() {
+    func fit(animated: Bool = false) {
         guard let scrollView, let canvas else { return }
         let available = scrollView.contentView.frame.size
         let target = canvas.canvasFrameInContainer
         guard target.width > 0, target.height > 0, available.width > 0 else { return }
-        let m = min(1, (available.width - 120) / target.width, (available.height - 120) / target.height)
-        setMagnification(max(scrollView.minMagnification, m))
-        let clip = scrollView.contentView
-        clip.scroll(to: CGPoint(x: target.midX - clip.bounds.width / 2, y: target.midY - clip.bounds.height / 2))
-        scrollView.reflectScrolledClipView(clip)
-        canvas.viewportChanged()
+        // The padding leaves room around the image to start a shape outside it; never above actual
+        // size: the area to fit is at least what one window of the image shows at 100%.
+        var area = target.insetBy(dx: -60, dy: -60)
+        if area.width < available.width { area = area.insetBy(dx: -(available.width - area.width) / 2, dy: 0) }
+        if area.height < available.height { area = area.insetBy(dx: 0, dy: -(available.height - area.height) / 2) }
+        if animated {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.2
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                scrollView.animator().magnify(toFit: area)
+            }, completionHandler: { MainActor.assumeIsolated { EditorWindowController.shared.zoomSettled() } })
+        } else {
+            scrollView.magnify(toFit: area)
+            zoomSettled()
+        }
+        toolbar?.setZoom(min(available.width / area.width, available.height / area.height))
     }
 
+    /// Zoom around the visible centre, so the area being looked at stays in view; animated.
     private func setMagnification(_ m: CGFloat) {
         guard let scrollView else { return }
         let clamped = min(max(m, scrollView.minMagnification), scrollView.maxMagnification)
-        // Zoom around the visible centre, so the area being looked at stays in view.
         let visible = scrollView.contentView.bounds
-        scrollView.setMagnification(clamped, centeredAt: CGPoint(x: visible.midX, y: visible.midY))
-        canvas?.zoomChanged()
         toolbar?.setZoom(clamped)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.2
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            scrollView.animator().setMagnification(clamped, centeredAt: CGPoint(x: visible.midX, y: visible.midY))
+        }, completionHandler: { MainActor.assumeIsolated { EditorWindowController.shared.zoomSettled() } })
+    }
+
+    /// After a zoom: the canvas covers the new visible area and redraws its handles at the new size.
+    private func zoomSettled() {
+        canvas?.zoomChanged()
+        if let m = scrollView?.magnification { toolbar?.setZoom(m) }
     }
 
     @objc func zoomIn(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 1.25) }
     @objc func zoomOut(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 0.8) }
     @objc func zoomToActualSize(_ sender: Any?) { setMagnification(1) }
-    @objc func zoomToFit(_ sender: Any?) { fit() }
+    @objc func zoomToFit(_ sender: Any?) { fit(animated: true) }
     @objc func saveDocument(_ sender: Any?) { saveUnsaved() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

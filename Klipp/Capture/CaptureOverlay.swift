@@ -76,6 +76,7 @@ final class CaptureOverlayView: NSView {
     private var dragStart: CGPoint?
     private var selection: CGRect = .null
     private var hoveredWindow: CGRect?
+    private var lastHighlight: CGRect?
     private var trackingArea: NSTrackingArea?
 
     private static let loupeSize: CGFloat = 120
@@ -96,7 +97,7 @@ final class CaptureOverlayView: NSView {
         root.addSublayer(frozenLayer)
 
         dimLayer.frame = bounds
-        dimLayer.fillColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        dimLayer.fillColor = NSColor.black.withAlphaComponent(0.5).cgColor  // Shottr's, measured
         dimLayer.fillRule = .evenOdd
         dimLayer.isHidden = true
         root.addSublayer(dimLayer)
@@ -277,6 +278,21 @@ final class CaptureOverlayView: NSView {
 
     private func updateDim() {
         let highlight = selection.isNull ? hoveredWindow : selection
+        // While hovering, the highlight glides from window to window; a dragged selection follows
+        // the mouse at once.
+        let glide = selection.isNull && highlight != nil && lastHighlight != nil && highlight != lastHighlight
+        defer { lastHighlight = highlight }
+        if glide {
+            for layer in [dimLayer, borderLayer, borderShade] {
+                let move = CABasicAnimation(keyPath: "path")
+                move.fromValue = layer.path
+                move.duration = 0.1
+                move.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                layer.add(move, forKey: "glide")
+            }
+        } else if !selection.isNull {
+            for layer in [dimLayer, borderLayer, borderShade] { layer.removeAnimation(forKey: "glide") }
+        }
         // The dim follows the setting: never, only around a selection being dragged (as in Shottr;
         // hovering shows only the window's border), or always, around the window or the selection.
         let path = CGMutablePath()
@@ -319,9 +335,10 @@ final class CaptureOverlayView: NSView {
         let path = CGMutablePath()
         path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: bounds.height))
         path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: bounds.width, y: y))
+        // Guides help to aim the first corner; once a selection is being dragged they only clutter.
         for layer in [guideShade, guideLine] {
             layer.path = path
-            layer.isHidden = false
+            layer.isHidden = !selection.isNull
         }
         let a = Self.pointerArm
         let cross = CGMutablePath()
@@ -343,6 +360,12 @@ final class CaptureOverlayView: NSView {
         if origin.x + s > bounds.width { origin.x = p.x - 24 - s }
         if origin.y + s > bounds.height { origin.y = p.y - 24 - s }
         loupe.frame.origin = origin
+        if loupe.isHidden {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.duration = 0.15
+            loupe.add(fade, forKey: "fade")
+        }
         loupe.isHidden = false
     }
 }

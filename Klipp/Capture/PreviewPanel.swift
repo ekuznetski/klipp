@@ -23,9 +23,9 @@ final class PreviewPanel: NSPanel {
         isReleasedWhenClosed = false
         contentView = preview
         preview.onHover = { [weak self] inside in
-            if inside { self?.hideTimer?.invalidate() } else { self?.scheduleHide() }
+            if inside { self?.hideTimer?.invalidate(); self?.cancelFadeOut() } else { self?.scheduleHide() }
         }
-        preview.onClose = { [weak self] in self?.dismiss() }
+        preview.onClose = { [weak self] in self?.dismiss(animated: true) }
     }
 
     /// `fileURL` provides the file for dragging; it may be filled in later, once saving finishes.
@@ -44,21 +44,69 @@ final class PreviewPanel: NSPanel {
         origin.x = min(max(origin.x, area.minX), area.maxX - size.width)
         origin.y = min(max(origin.y, area.minY), area.maxY - size.height)
         setFrame(CGRect(origin: origin, size: size), display: true)
+        // Fade and grow in slightly; the clipboard is already filled, this is only the visual.
+        fadeGeneration += 1
+        alphaValue = 0
         orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+        }
+        if let layer = preview.layer {
+            // Scale around the centre (a view's layer is anchored at its corner).
+            let s: CGFloat = 0.94
+            let grow = CABasicAnimation(keyPath: "transform")
+            grow.fromValue = CATransform3DConcat(CATransform3DMakeScale(s, s, 1),
+                                                 CATransform3DMakeTranslation(size.width * (1 - s) / 2, size.height * (1 - s) / 2, 0))
+            grow.duration = 0.15
+            grow.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(grow, forKey: "grow")
+        }
         // A preview that appears under a resting cursor gets no mouseEntered: treat it as hovered.
         if frame.contains(NSEvent.mouseLocation) { hideTimer?.invalidate() } else { scheduleHide() }
     }
 
-    func dismiss() {
+    /// Hides the preview; `animated` fades it out (timeout, close button), otherwise it goes at once
+    /// (click to open the editor).
+    func dismiss(animated: Bool = false) {
         hideTimer?.invalidate()
-        orderOut(nil)
-        preview.clear()
+        fadeGeneration += 1
+        guard animated, isVisible else {
+            orderOut(nil)
+            preview.clear()
+            return
+        }
+        let generation = fadeGeneration
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.3
+            animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                // A new capture shown meanwhile keeps its preview.
+                guard PreviewPanel.shared.fadeGeneration == generation else { return }
+                PreviewPanel.shared.orderOut(nil)
+                PreviewPanel.shared.preview.clear()
+            }
+        })
+    }
+
+    private var fadeGeneration = 0
+
+    /// The mouse came back while the preview was fading out: keep it.
+    private func cancelFadeOut() {
+        guard isVisible, alphaValue < 1 else { return }
+        fadeGeneration += 1
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.1
+            animator().alphaValue = 1
+        }
     }
 
     private func scheduleHide() {
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: Self.visibleSeconds, repeats: false) { _ in
-            MainActor.assumeIsolated { PreviewPanel.shared.dismiss() }
+            MainActor.assumeIsolated { PreviewPanel.shared.dismiss(animated: true) }
         }
     }
 }
