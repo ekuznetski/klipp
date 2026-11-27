@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Klipp
+@testable import KlippCore
 
 struct StrokeSmoothingTests {
     @Test func exponentialAveragesTowardEachPoint() {
@@ -64,12 +64,71 @@ struct StrokeSmoothingTests {
         #expect(even.0.boundingBox != ink.0.boundingBox)
     }
 
+    @Test func outOfRangeStrengthIsClamped() {
+        let pts = (0...10).map { CGPoint(x: CGFloat($0) * 20, y: CGFloat($0 % 2) * 20) }
+        for style in PenStyle.allCases {
+            let wild = PenRenderer.path(pts, style: style, strength: 1.5, width: 4, isComplete: true).0.boundingBox
+            let max = PenRenderer.path(pts, style: style, strength: 1, width: 4, isComplete: true).0.boundingBox
+            #expect(wild == max, "style \(style)")
+        }
+    }
+
+    @Test func strengthChangesEveryStyle() {
+        let pts = (0...30).map { CGPoint(x: CGFloat($0) * 4, y: CGFloat($0 % 2) * 8) }
+        for style in PenStyle.allCases {
+            let weak = PenRenderer.path(pts, style: style, strength: 0, width: 4, isComplete: true).0.boundingBox
+            let strong = PenRenderer.path(pts, style: style, strength: 1, width: 4, isComplete: true).0.boundingBox
+            #expect(weak.height > strong.height, "style \(style): smoothing flattens a zigzag")
+        }
+    }
+
+    @Test func degenerateInputGivesFinitePathForEveryStyle() {
+        let cases: [[CGPoint]] = [[CGPoint(x: 5, y: 5)], [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)],
+                                  [CGPoint(x: 3, y: 3), CGPoint(x: 3, y: 3), CGPoint(x: 3, y: 3)]]
+        for pts in cases {
+            for style in PenStyle.allCases {
+                let box = PenRenderer.path(pts, style: style, strength: 0.3, width: 4, isComplete: true).0.boundingBox
+                #expect(!box.isNull && (box.width > 0 || box.height > 0) && box.width.isFinite && box.height.isFinite, "style \(style), \(pts.count) points")
+            }
+        }
+    }
+
+    /// Pins how saved strokes render. If this fails, a change to the pen constants would redraw
+    /// every saved annotation: add a new pen version instead of changing the old one.
+    @Test func savedStrokesRenderExactlyAsBefore() {
+        let pts = (0...24).map { CGPoint(x: CGFloat($0) * 6, y: 50 + 25 * sin(CGFloat($0) / 3)) }
+        for style in PenStyle.allCases {
+            let path = PenRenderer.path(pts, style: style, strength: PenStyle.defaultStrength, width: 4, isComplete: true).0
+            #expect(fingerprint(path) == goldenFingerprints[style], "style \(style): \(fingerprint(path))")
+        }
+    }
+
     @Test func smoothStyleStrokesWithTheGivenWidth() {
         let pts = [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 0)]
         guard case .stroke(let w) = PenRenderer.path(pts, style: .smooth, strength: 0.3, width: 4, isComplete: true).1
         else { Issue.record("smooth must stroke"); return }
         #expect(w == 4)
     }
+}
+
+private let goldenFingerprints: [PenStyle: String] = [.smooth: "26:13506.69", .ink: "94:37179.26", .even: "94:37186.82"]
+
+/// Element count plus the sum of all coordinates, rounded: changes when the geometry changes.
+private func fingerprint(_ path: CGPath) -> String {
+    var count = 0
+    var sum = 0.0
+    path.applyWithBlock { el in
+        let e = el.pointee
+        let n: Int = switch e.type {
+        case .moveToPoint, .addLineToPoint: 1
+        case .addQuadCurveToPoint: 2
+        case .addCurveToPoint: 3
+        default: 0
+        }
+        count += 1
+        for i in 0..<n { sum += Double(e.points[i].x) * 1.7 + Double(e.points[i].y) }
+    }
+    return "\(count):\(String(format: "%.2f", sum))"
 }
 
 private struct Element { let type: CGPathElementType; let end: CGPoint; let controls: [CGPoint] }

@@ -2,23 +2,24 @@ import CoreGraphics
 
 /// The three pen variants the owner picked on the bench, in order of preference.
 /// Each stroke stores its own style and strength, so switching the pen never changes old strokes.
-enum PenStyle: String, Codable, CaseIterable {
+public enum PenStyle: String, Codable, CaseIterable, Sendable {
     case smooth        // exponential smoothing + Catmull-Rom curve (default)
     case ink           // perfect-freehand, width follows speed
     case even          // perfect-freehand, constant width
 
-    static let defaultStrength = 0.3
+    public static let defaultStrength = 0.3
 }
 
-enum PenRenderer {
+public enum PenRenderer {
     /// How to paint the path returned by `path`.
-    enum Paint { case stroke(width: CGFloat), fill }
+    public enum Paint { case stroke(width: CGFloat), fill }
 
     /// Path for a stroke through raw `points`. `strength` is 0...1; `isComplete` is false while the
     /// mouse is still down (perfect-freehand closes the end cap differently for a finished stroke).
-    static func path(_ points: [CGPoint], style: PenStyle, strength: Double, width: CGFloat,
+    public static func path(_ points: [CGPoint], style: PenStyle, strength: Double, width: CGFloat,
                      isComplete: Bool) -> (CGPath, Paint) {
         let points = points.filter { $0.x.isFinite && $0.y.isFinite }
+        let strength = strength.isFinite ? min(max(strength, 0), 1) : PenStyle.defaultStrength
         if style == .smooth, let p = points.first, points.allSatisfy({ $0 == p }) {
             // A click with no movement: a round dot as wide as the line.
             return (CGPath(ellipseIn: CGRect(x: p.x - width / 2, y: p.y - width / 2, width: width, height: width),
@@ -40,7 +41,7 @@ enum PenRenderer {
         }
     }
 
-    static func draw(_ points: [CGPoint], style: PenStyle, strength: Double, width: CGFloat,
+    public static func draw(_ points: [CGPoint], style: PenStyle, strength: Double, width: CGFloat,
                      color: CGColor, isComplete: Bool, in ctx: CGContext) {
         let (path, paint) = self.path(points, style: style, strength: strength, width: width, isComplete: isComplete)
         ctx.saveGState()
