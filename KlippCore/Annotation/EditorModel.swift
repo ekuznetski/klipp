@@ -4,17 +4,22 @@ import Foundation
 /// Editing state for one screenshot: shapes, selection, undo and redo. Every finished edit is one
 /// undo step; live changes during a drag are applied with `preview` and committed once at the end.
 public struct EditorModel: Sendable {
-    public private(set) var shapes: [Annotation] { didSet { if shapes != oldValue { revision += 1 } } }
+    struct State: Equatable, Sendable { var shapes: [Annotation]; var crop: CGRect? }
+
+    private var state: State { didSet { if state != oldValue { revision += 1 } } }
+    public var shapes: [Annotation] { state.shapes }
+    /// Visible part of the screenshot; part of the undo history like the shapes.
+    public var crop: CGRect? { state.crop }
     /// Changes whenever the shapes change (not on selection): the editor saves only when it moved.
     public private(set) var revision = 0
     /// Selected shapes; several with the select tool (marquee or Shift-click).
     public var selection: Set<UUID> = []
-    private var undoStack: [[Annotation]] = []
-    private var redoStack: [[Annotation]] = []
-    /// Shapes at the start of a live change, so the whole drag undoes as one step.
-    private var liveStart: [Annotation]?
+    private var undoStack: [State] = []
+    private var redoStack: [State] = []
+    /// State at the start of a live change, so the whole drag undoes as one step.
+    private var liveStart: State?
 
-    public init(shapes: [Annotation] = []) { self.shapes = shapes }
+    public init(shapes: [Annotation] = [], crop: CGRect? = nil) { state = State(shapes: shapes, crop: crop) }
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -25,24 +30,42 @@ public struct EditorModel: Sendable {
     /// Applies a change as one undo step.
     public mutating func commit(_ change: (inout [Annotation]) -> Void) {
         endLive()
-        var next = shapes
-        change(&next)
-        guard next != shapes else { return }
-        undoStack.append(shapes)
+        var next = state
+        change(&next.shapes)
+        apply(next)
+    }
+
+    /// Sets or clears the crop as one undo step.
+    public mutating func setCrop(_ crop: CGRect?) {
+        endLive()
+        var next = state
+        next.crop = crop
+        apply(next)
+    }
+
+    /// Changes the crop while it is being dragged; call `endLive` when done.
+    public mutating func previewCrop(_ crop: CGRect?) {
+        if liveStart == nil { liveStart = state }
+        state.crop = crop
+    }
+
+    private mutating func apply(_ next: State) {
+        guard next != state else { return }
+        undoStack.append(state)
         redoStack.removeAll()
-        shapes = next
+        state = next
     }
 
     /// Applies a change that is still in progress (drawing, dragging); call `endLive` when done.
     public mutating func preview(_ change: (inout [Annotation]) -> Void) {
-        if liveStart == nil { liveStart = shapes }
-        change(&shapes)
+        if liveStart == nil { liveStart = state }
+        change(&state.shapes)
     }
 
     public mutating func endLive() {
         guard let start = liveStart else { return }
         liveStart = nil
-        guard start != shapes else { return }
+        guard start != state else { return }
         undoStack.append(start)
         redoStack.removeAll()
     }
@@ -54,23 +77,23 @@ public struct EditorModel: Sendable {
     public mutating func cancelLive() {
         guard let start = liveStart else { return }
         liveStart = nil
-        shapes = start
+        state = start
         pruneSelection()
     }
 
     public mutating func undo() {
         endLive()
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(shapes)
-        shapes = previous
+        redoStack.append(state)
+        state = previous
         pruneSelection()
     }
 
     public mutating func redo() {
         endLive()
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(shapes)
-        shapes = next
+        undoStack.append(state)
+        state = next
         pruneSelection()
     }
 
@@ -105,6 +128,26 @@ public struct EditorModel: Sendable {
         commit { shapes in
             for i in shapes.indices where ids.contains(shapes[i].id) { change(&shapes[i]) }
         }
+    }
+
+    /// Copies of the selected shapes moved by `offset`, added on top and selected (Cmd+D).
+    public mutating func duplicateSelection(offset: CGVector) {
+        let copies = selectedShapes.map { s -> Annotation in var c = s.moved(by: offset); c.id = UUID(); return c }
+        insert(copies)
+    }
+
+    /// Adds shapes (from Cmd+V) with fresh ids and selects them.
+    public mutating func insert(_ new: [Annotation]) {
+        guard !new.isEmpty else { return }
+        let fresh = new.map { s -> Annotation in var c = s; c.id = UUID(); return c }
+        commit { $0 += fresh }
+        selection = Set(fresh.map(\.id))
+    }
+
+    /// Moves the selected shapes (arrow keys), one undo step per call.
+    public mutating func nudgeSelection(by d: CGVector) {
+        let ids = selection
+        commit { shapes in for i in shapes.indices where ids.contains(shapes[i].id) { shapes[i] = shapes[i].moved(by: d) } }
     }
 
     /// Shapes whose area touches `rect` (marquee selection).

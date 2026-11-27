@@ -29,6 +29,8 @@ struct SettingsView: View {
     @State private var hotkeyMessage: String?
     @AppStorage(CaptureSettings.dimKey) private var dimWhileSelecting = true
     @AppStorage(CaptureSettings.autosaveKey) private var autosave = true
+    @AppStorage(CaptureSettings.openEditorKey) private var openEditor = false
+    @AppStorage(CaptureSettings.retentionKey) private var retentionDays = 0
     @State private var folder = CaptureSettings.folder
 
     var body: some View {
@@ -62,7 +64,16 @@ struct SettingsView: View {
 
             Toggle("Dim the screen while selecting", isOn: $dimWhileSelecting)
 
+            Toggle("Open the editor right after a capture", isOn: $openEditor)
+
             Toggle("Save every screenshot to history", isOn: $autosave)
+            Picker("Delete screenshots older than", selection: $retentionDays) {
+                Text("Never").tag(0)
+                Text("7 days").tag(7)
+                Text("30 days").tag(30)
+                Text("90 days").tag(90)
+            }
+            .onChange(of: retentionDays) { HistoryCleaner.run() }
             LabeledContent("History folder") {
                 HStack {
                     Text(folder.path(percentEncoded: false).replacingOccurrences(of: NSHomeDirectory(), with: "~"))

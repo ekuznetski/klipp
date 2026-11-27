@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         MainMenu.install()
         AppIcon.install()
+        HistoryCleaner.run()
         HotkeyController.shared.start(onCapture: { [weak self] in self?.capture.start() })
     }
 

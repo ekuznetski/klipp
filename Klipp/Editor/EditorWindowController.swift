@@ -103,6 +103,18 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// A new capture or a deletion changed the history.
     func historyChanged() { history?.reload() }
 
+    /// The capture open as unsaved (opened before its files were written) now has files: attach
+    /// them, so edits made meanwhile and from now on save themselves.
+    func captureSaved(_ image: CGImage, as saved: CaptureRecord) {
+        history?.reload()
+        guard record == nil, let canvas, canvas.original === image else { return }
+        record = saved
+        unsaved = nil
+        savedRevision = -1
+        flushSave()
+        history?.select(saved)
+    }
+
     // MARK: Building
 
     private func build() {
@@ -151,6 +163,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onSize = { [weak canvas] s in canvas?.apply(size: s) }
         toolbar.onPenStyle = { [weak canvas] s in canvas?.penStyle = s }
         toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }
+        toolbar.onRedactMode = { [weak canvas] m in canvas?.redactMode = m }
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
         toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
@@ -250,7 +263,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             // Deleted meanwhile: do not bring it back.
             guard FileManager.default.fileExists(atPath: record.originalURL.path) else { return }
             do {
-                guard let flat = renderer.flatten(document.shapes, original: original),
+                guard let flat = renderer.flatten(document.shapes, original: original, crop: document.crop),
                       let png = Self.png(flat, scale: CGFloat(document.scale)) else { throw CocoaError(.fileWriteUnknown) }
                 try document.encoded().write(to: record.annotationsURL, options: .atomic)
                 try png.write(to: record.pngURL, options: .atomic)
@@ -302,9 +315,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private func copyFlattened() {
         guard let canvas else { return }
         canvas.commitText()
-        let shapes = canvas.model.shapes, original = canvas.original, renderer = canvas.renderer
+        let shapes = canvas.model.shapes, crop = canvas.model.crop, original = canvas.original, renderer = canvas.renderer
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let flat = renderer.flatten(shapes, original: original),
+            guard let flat = renderer.flatten(shapes, original: original, crop: crop),
                   let png = Self.png(flat, scale: renderer.scale) else { return }
             DispatchQueue.main.async {
                 NSPasteboard.general.clearContents()

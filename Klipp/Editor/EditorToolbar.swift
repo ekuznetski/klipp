@@ -9,6 +9,8 @@ final class EditorToolbar: NSView {
     var onSize: ((SizeLevel) -> Void)?
     var onPenStyle: ((PenStyle) -> Void)?
     var onPenStrength: ((Double) -> Void)?
+    var onRedactMode: ((RedactMode) -> Void)?
+    private let redact = NSSegmentedControl(labels: ["Pixelate", "Solid"], trackingMode: .selectOne, target: nil, action: nil)
     var onCopy: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
@@ -32,7 +34,8 @@ final class EditorToolbar: NSView {
         (.select, "cursorarrow", "Select, drag to select several (V)"),
         (.arrow, "arrow.up.right", "Arrow (A)"), (.pen, "pencil.tip", "Pen (P)"),
         (.rectangle, "rectangle", "Rectangle (R)"), (.text, "textformat", "Text (T)"),
-        (.pixelate, "checkerboard.rectangle", "Pixelate (B)"),
+        (.pixelate, "checkerboard.rectangle", "Hide: pixelate or solid fill (B)"),
+        (.crop, "crop", "Crop, click to remove the crop (C)"),
     ]
 
     override init(frame: CGRect) {
@@ -76,6 +79,10 @@ final class EditorToolbar: NSView {
         strength.toolTip = "Smoothing strength"
         penGroup.setViews([penStyle, NSTextField(labelWithString: "Smoothing"), strength], in: .leading)
         penGroup.isHidden = true
+        redact.selectedSegment = 0
+        redact.target = self
+        redact.action = #selector(redactChanged)
+        redact.isHidden = true
 
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
         copy.toolTip = "Copy the image with annotations (Cmd+C)"
@@ -105,7 +112,7 @@ final class EditorToolbar: NSView {
         colors.spacing = 6
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let row = NSStackView(views: [tools, colors, sizes, penGroup, history, spacer, zoom, copy])
+        let row = NSStackView(views: [tools, colors, sizes, penGroup, redact, history, spacer, zoom, copy])
         row.spacing = 16
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -136,6 +143,7 @@ final class EditorToolbar: NSView {
     func selectTool(_ t: Tool) {
         tools.selectedSegment = Self.toolList.firstIndex { $0.0 == t } ?? 0
         penGroup.isHidden = t != .pen
+        redact.isHidden = t != .pixelate
     }
 
     /// Reflects the selected shape's style.
@@ -154,6 +162,7 @@ final class EditorToolbar: NSView {
     @objc private func toolChanged() {
         let t = Self.toolList[tools.selectedSegment].0
         penGroup.isHidden = t != .pen
+        redact.isHidden = t != .pixelate
         onTool?(t)
     }
 
@@ -166,6 +175,7 @@ final class EditorToolbar: NSView {
     @objc private func penStyleChanged() { onPenStyle?(PenStyle.allCases[penStyle.indexOfSelectedItem]) }
     @objc private func strengthChanged() { onPenStrength?(strength.doubleValue) }
     @objc private func copyClicked() { onCopy?() }
+    @objc private func redactChanged() { onRedactMode?(RedactMode.allCases[redact.selectedSegment]) }
     @objc private func undoClicked() { onUndo?() }
     @objc private func redoClicked() { onRedo?() }
     @objc private func clearClicked() { onClear?() }

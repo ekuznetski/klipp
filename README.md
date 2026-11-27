@@ -1,0 +1,80 @@
+# Klipp
+
+A small, fast macOS screenshot tool that lives in the menu bar. Press the hotkey, drag over an area,
+and the screenshot is on the clipboard. No network access, no updates, no nag screens.
+
+## Install
+
+Requirements: macOS 27, Xcode 27, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`),
+an Apple Development signing certificate in the keychain (see `CODE_SIGN_IDENTITY` and `DEVELOPMENT_TEAM`
+in `project.yml`).
+
+```sh
+./scripts/install.sh
+```
+
+The script generates the Xcode project, builds a Release copy, installs it to `/Applications/Klipp.app`
+and starts it. Run it again to update; it quits the running copy first.
+
+Turn on **Launch at login** in Klipp's Settings (scissors icon in the menu bar, then Settings).
+
+## Permissions
+
+Klipp asks for two permissions, each once:
+
+- **Accessibility** - for the global hotkey. With it Klipp catches Cmd+Shift+5 before macOS does, so the
+  system screenshot toolbar does not open. Grant it in System Settings > Privacy & Security >
+  Accessibility (Klipp shows a button that opens the page). Klipp notices the grant within two seconds,
+  no restart needed. Without it Klipp still registers the hotkey, but macOS keeps Cmd+Shift+5 for its own
+  toolbar unless you turn that off in System Settings > Keyboard > Keyboard Shortcuts > Screenshots
+  ("Screenshot and recording options"), or you pick another shortcut in Klipp's Settings.
+- **Screen Recording** - to read the screen when you press the hotkey. Klipp explains it before the
+  system asks. If it was denied, turn on Klipp in System Settings > Privacy & Security >
+  Screen & System Audio Recording, then press the hotkey again (macOS may ask to restart Klipp).
+
+## Use
+
+- **Hotkey** (Cmd+Shift+5 by default): the screen freezes. Drag to select an area, or click a window to
+  take the whole window. The size in pixels and a loupe follow the cursor. Esc or a right click cancels.
+- On release the screenshot is on the clipboard and a preview appears next to the cursor for a few
+  seconds. Drag the preview into another app to drop the PNG file; click it to open the editor.
+- **Open Klipp** in the menu bar opens the editor with the latest screenshot and the history.
+
+### Editor
+
+| Key | Action |
+|---|---|
+| V | Select: click, Shift-click, or drag a frame to select several shapes |
+| A / P / R / T | Arrow / pen / rectangle / text |
+| B | Hide: pixelate or solid fill (switch in the toolbar) |
+| C | Crop (click without dragging removes the crop) |
+| Arrow keys | Move the selected shapes by 1 point, with Shift by 10 |
+| Delete | Delete the selected shapes |
+| Cmd+D, Cmd+C, Cmd+V | Duplicate, copy, paste shapes (Cmd+C without a selection copies the image) |
+| Cmd+Z, Shift+Cmd+Z | Undo, redo |
+| Cmd+=, Cmd+-, Cmd+0, Cmd+9 | Zoom in, out, actual size, fit (also pinch or Cmd+scroll) |
+| Esc | Deselect, then close the window |
+
+Shortcuts use physical keys, so they work with any keyboard layout. Shapes stay editable: reopen any
+screenshot from the history to move an arrow, change a colour or rewrite text. Edits save themselves.
+
+## History
+
+Screenshots are saved to `~/Documents/Klipp` (change it in Settings):
+
+- `Klipp YYYY-MM-DD HH.MM.SS.png` - the screenshot with annotations, usable from Finder;
+- `.klipp/<name>/original.png` and `annotations.json` - the original and the editable shapes.
+
+Settings can turn saving off (clipboard only), open the editor right after each capture, and move
+screenshots older than 7, 30 or 90 days to the Trash.
+
+## Development
+
+```sh
+xcodegen generate
+xcodebuild -project Klipp.xcodeproj -scheme Klipp -destination 'platform=macOS' test
+```
+
+Pure logic (geometry, storage, annotations, pen smoothing, hotkey matching) lives in the `KlippCore`
+framework and is covered by unit tests that do not launch the app. Decisions and their reasons are in
+`docs/decisions-2026-11-27.md`.

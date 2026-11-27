@@ -15,6 +15,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var size: SizeLevel = .medium
     var penStyle: PenStyle = .smooth
     var penStrength: Double = PenStyle.defaultStrength
+    var redactMode: RedactMode = .pixelate
 
     /// Called after every change to the shapes (for autosave) and to the selection (for the toolbar).
     var onChange: (() -> Void)?
@@ -25,6 +26,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case creating(UUID, start: CGPoint)
         case moving(last: CGPoint)
         case marquee(start: CGPoint, current: CGPoint, base: Set<UUID>)
+        case cropping(start: CGPoint)
         case handle(UUID, Handle, anchor: CGPoint)
     }
     private enum Handle { case arrowStart, arrowEnd, corner(Int) }
@@ -36,7 +38,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     init(original: CGImage, document: AnnotationDocument) {
         self.original = original
         self.renderer = AnnotationRenderer(scale: document.scale)
-        self.model = EditorModel(shapes: document.shapes)
+        self.model = EditorModel(shapes: document.shapes, crop: document.crop)
         super.init(frame: .zero)
         wantsLayer = true
         background.wantsLayer = true
@@ -89,14 +91,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         commitText()
         self.original = original
         renderer = AnnotationRenderer(scale: document.scale)
-        model = EditorModel(shapes: document.shapes)
+        model = EditorModel(shapes: document.shapes, crop: document.crop)
         resize()
         background.layer?.contents = original
         selectionChanged()
         needsDisplay = true
     }
 
-    var document: AnnotationDocument { AnnotationDocument(scale: Double(renderer.scale), shapes: model.shapes) }
+    var document: AnnotationDocument { AnnotationDocument(scale: Double(renderer.scale), shapes: model.shapes, crop: model.crop) }
 
     // MARK: Drawing
 
@@ -106,7 +108,31 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
         }
+        if let crop = model.crop {
+            // Outside the crop is dimmed, not hidden, so the crop can be widened again.
+            let path = CGMutablePath()
+            path.addRect(bounds)
+            path.addRect(crop.standardized)
+            ctx.addPath(path)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.6).cgColor)
+            ctx.fillPath(using: .evenOdd)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+            ctx.setLineWidth(pixelsPerScreenPoint)
+            ctx.stroke(crop.standardized)
+        }
         for a in model.selectedShapes where a.id != editingTextID { drawSelection(a, withHandles: model.selection.count == 1, in: ctx) }
+        if case .cropping? = drag {
+            // A click without a drag removes the crop.
+            if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
+                model.endLive()
+            } else {
+                model.endLive()
+                model.setCrop(nil)
+            }
+            needsDisplay = true
+            onChange?()
+            return
+        }
         if case .marquee(let start, let current, _)? = drag {
             let lw = pixelsPerScreenPoint
             ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
@@ -144,7 +170,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func handles(_ a: Annotation) -> [(handle: Handle, point: CGPoint)] {
         switch a.kind {
         case .arrow(let from, let to): return [(.arrowStart, from), (.arrowEnd, to)]
-        case .rectangle(let r), .pixelate(let r):
+        case .rectangle(let r), .pixelate(let r), .solid(let r):
             let s = r.standardized
             return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
                     (.corner(2), CGPoint(x: s.maxX, y: s.maxY)), (.corner(3), CGPoint(x: s.minX, y: s.maxY))]
@@ -195,6 +221,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             drag = .moving(last: p)
             return
         }
+        if tool == .crop {
+            setSelection([])
+            drag = .cropping(start: p)
+            return
+        }
         if tool == .select {
             let base = shift ? model.selection : []
             setSelection(base)
@@ -204,12 +235,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         setSelection([])
         let kind: Annotation.Kind
         switch tool {
-        case .select: return
+        case .select, .crop: return
         case .arrow: kind = .arrow(from: p, to: p)
         case .pen: kind = .pen(points: [p], style: penStyle, strength: penStrength,
                                penVersion: AnnotationDocument.currentPenVersion)
         case .rectangle: kind = .rectangle(CGRect(origin: p, size: .zero))
-        case .pixelate: kind = .pixelate(CGRect(origin: p, size: .zero))
+        case .pixelate: kind = redactMode == .solid ? .solid(CGRect(origin: p, size: .zero)) : .pixelate(CGRect(origin: p, size: .zero))
         case .text:
             let a = Annotation(kind: .text(origin: p, string: ""), color: color, size: size)
             model.preview { $0.append(a) }
@@ -246,6 +277,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case .pen(var pts, let s, let k, let v): pts.append(p); a.kind = .pen(points: pts, style: s, strength: k, penVersion: v)
                 case .rectangle: a.kind = .rectangle(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
                 case .pixelate: a.kind = .pixelate(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
+                case .solid: a.kind = .solid(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
                 case .text: break
                 }
             }
@@ -258,6 +290,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             }
             invalidate(moved.map { Optional($0.id) }, extra: moved)
             drag = .moving(last: p)
+        case .cropping(let start)?:
+            let r = Self.rect(start, p).intersection(bounds)
+            model.previewCrop(r.isNull ? nil : r)
+            needsDisplay = true
         case .marquee(let start, let current, let base)?:
             setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
             drag = .marquee(start: start, current: p, base: base)
@@ -273,6 +309,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case (.arrow, .arrowEnd): a.kind = .arrow(from: anchor, to: p)
                 case (.rectangle, .corner): a.kind = .rectangle(rect)
                 case (.pixelate, .corner): a.kind = .pixelate(rect)
+                case (.solid, .corner): a.kind = .solid(rect)
                 default: break
                 }
             }
@@ -284,6 +321,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         // No drag: a selection click, or a text click whose edit owns its own undo step.
         guard drag != nil else { return }
         defer { drag = nil }
+        if case .cropping? = drag {
+            // A click without a drag removes the crop.
+            if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
+                model.endLive()
+            } else {
+                model.endLive()
+                model.setCrop(nil)
+            }
+            needsDisplay = true
+            onChange?()
+            return
+        }
         if case .marquee(let start, let current, _)? = drag {
             setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
             return
@@ -302,7 +351,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let minSize = 3 * renderer.scale
         switch a.kind {
         case .arrow(let f, let t): return hypot(t.x - f.x, t.y - f.y) < minSize
-        case .rectangle(let r), .pixelate(let r): return abs(r.width) < minSize || abs(r.height) < minSize
+        case .rectangle(let r), .pixelate(let r), .solid(let r): return abs(r.width) < minSize || abs(r.height) < minSize
         case .pen, .text: return false
         }
     }
@@ -312,7 +361,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch (a.kind, handle) {
         case (.arrow(_, let to), .arrowStart): return to
         case (.arrow(let from, _), .arrowEnd): return from
-        case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)):
+        case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)), (.solid(let r), .corner(let i)):
             let s = r.standardized
             return [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
                     CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][i]
@@ -364,6 +413,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         commitText()
         guard !model.shapes.isEmpty else { return }
         model.clearAll()
+        model.setCrop(nil)
         needsDisplay = true
         selectionChanged()
         onChange?()
@@ -379,9 +429,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch event.keyCode {
         case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
         case 51, 117: deleteSelection()
+        case 123...126 where !model.selection.isEmpty:
+            let step = renderer.scale * (event.modifierFlags.contains(.shift) ? 10 : 1)
+            let d = [123: CGVector(dx: -step, dy: 0), 124: CGVector(dx: step, dy: 0),
+                     125: CGVector(dx: 0, dy: step), 126: CGVector(dx: 0, dy: -step)][event.keyCode]!
+            let before = model.selectedShapes
+            model.nudgeSelection(by: d)
+            invalidate(before.map { Optional($0.id) }, extra: before)
+            onChange?()
         default:
             // Physical keys, so the shortcuts work in any keyboard layout (letters differ in Russian).
-            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate]
+            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate, 8: .crop]
             if event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let t = tools[event.keyCode] {
                 onToolKey?(t)
             } else {
@@ -395,19 +453,48 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); onChange?() }
     @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); onChange?() }
     @objc func delete(_ sender: Any?) { deleteSelection() }
-    @objc func copy(_ sender: Any?) { onCopy?() }
+    /// With shapes selected, Cmd+C copies the shapes (to paste into this or another screenshot);
+    /// otherwise it copies the image with annotations.
+    @objc func copy(_ sender: Any?) {
+        let shapes = model.selectedShapes
+        guard !shapes.isEmpty, let data = try? JSONEncoder().encode(shapes) else { onCopy?(); return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(data, forType: Self.shapesType)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard let data = NSPasteboard.general.data(forType: Self.shapesType),
+              let shapes = try? JSONDecoder().decode([Annotation].self, from: data) else { return }
+        let offset = CGVector(dx: 12 * renderer.scale, dy: 12 * renderer.scale)
+        model.insert(shapes.map { $0.moved(by: offset) })
+        needsDisplay = true
+        selectionChanged()
+        onChange?()
+    }
+
+    @objc func duplicate(_ sender: Any?) {
+        guard !model.selection.isEmpty else { return }
+        model.duplicateSelection(offset: CGVector(dx: 12 * renderer.scale, dy: 12 * renderer.scale))
+        needsDisplay = true
+        selectionChanged()
+        onChange?()
+    }
+
+    static let shapesType = NSPasteboard.PasteboardType("com.ekuznetski.klipp.shapes")
     var onCopy: (() -> Void)?
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(undo(_:)): return model.canUndo
         case #selector(redo(_:)): return model.canRedo
-        case #selector(delete(_:)): return !model.selection.isEmpty
+        case #selector(delete(_:)), #selector(duplicate(_:)): return !model.selection.isEmpty
+        case #selector(paste(_:)): return NSPasteboard.general.data(forType: Self.shapesType) != nil
         default: return true
         }
     }
 
     // MARK: Text editing
+
 
     private func beginTextEdit(_ a: Annotation) {
         guard case .text(let origin, let string) = a.kind else { return }

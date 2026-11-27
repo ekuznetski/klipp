@@ -59,7 +59,20 @@ public struct AnnotationRenderer: Sendable {
             drawLines(layout, color: ink.cgColor, in: ctx)
         case .pixelate(let r):
             drawPixelated(original, rect: r.standardized.integral, in: ctx)
+        case .solid(let r):
+            ctx.setFillColor(a.color.cgColor)
+            ctx.fill(r.standardized)
         }
+    }
+
+    /// The image with all annotations burned in, cut to `crop` when given.
+    public func flatten(_ shapes: [Annotation], original: CGImage, crop: CGRect?) -> CGImage? {
+        guard let full = flatten(shapes, original: original) else { return nil }
+        guard let crop else { return full }
+        let r = crop.standardized.integral.intersection(CGRect(x: 0, y: 0, width: full.width, height: full.height))
+        guard r.width >= 1, r.height >= 1 else { return full }
+        // CGImage cropping is in the image's own top-left pixel space, the same as annotations.
+        return full.cropping(to: r)
     }
 
     /// The image with all annotations burned in, at the original's pixel size.
@@ -108,7 +121,7 @@ public struct AnnotationRenderer: Sendable {
         case .rectangle(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
         case .text(let origin, let string):
             return textLayout(string, origin: origin, fontSize: fontSize(a)).frame.insetBy(dx: -textPadding, dy: -textPadding / 2)
-        case .pixelate(let r): return r.standardized
+        case .pixelate(let r), .solid(let r): return r.standardized
         }
     }
 
@@ -126,7 +139,7 @@ public struct AnnotationRenderer: Sendable {
             let rect = r.standardized
             return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
                 && !rect.insetBy(dx: tolerance, dy: tolerance).contains(p)
-        case .text, .pixelate:
+        case .text, .pixelate, .solid:
             return bounds(a).contains(p)
         }
     }

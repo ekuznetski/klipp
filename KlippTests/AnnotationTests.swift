@@ -162,4 +162,39 @@ struct AnnotationTests {
         model.undo()
         #expect(model.shapes.count == 2)
     }
+
+    @Test func cropIsUndoableAndCutsTheFlattenedImage() {
+        var model = EditorModel()
+        model.setCrop(CGRect(x: 10, y: 20, width: 50, height: 30))
+        #expect(model.crop == CGRect(x: 10, y: 20, width: 50, height: 30))
+        let out = renderer.flatten([], original: blank(), crop: model.crop)!
+        #expect(out.width == 50 && out.height == 30)
+        model.undo()
+        #expect(model.crop == nil)
+    }
+
+    @Test func solidFillHidesTheAreaCompletely() {
+        let solid = Annotation(kind: .solid(CGRect(x: 10, y: 10, width: 40, height: 20)), color: RGBA(0, 0, 0), size: .medium)
+        let out = renderer.flatten([solid], original: blank(gray: 0.9))!
+        #expect(pixel(out, 12, 12) == (0, 0, 0) && pixel(out, 49, 29) == (0, 0, 0))
+        #expect(pixel(out, 52, 32).r > 200)
+    }
+
+    @Test func duplicateNudgeAndPasteMakeNewSelectedShapes() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        model.commit { $0.append(a) }
+        model.selection = [a.id]
+        model.duplicateSelection(offset: CGVector(dx: 20, dy: 20))
+        #expect(model.shapes.count == 2 && !model.selection.contains(a.id))
+        model.nudgeSelection(by: CGVector(dx: 1, dy: 0))
+        #expect(model.selectedShapes.first?.kind == .rectangle(CGRect(x: 21, y: 20, width: 10, height: 10)))
+        model.insert([a])
+        #expect(model.shapes.count == 3 && Set(model.shapes.map(\.id)).count == 3)
+    }
+
+    @Test func documentKeepsCrop() throws {
+        let doc = AnnotationDocument(scale: 2, shapes: [], crop: CGRect(x: 1, y: 2, width: 3, height: 4))
+        #expect(try AnnotationDocument.decode(doc.encoded(), fallbackScale: 1).crop == doc.crop)
+    }
 }

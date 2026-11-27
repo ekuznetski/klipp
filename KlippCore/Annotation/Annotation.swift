@@ -22,7 +22,10 @@ public enum SizeLevel: String, Codable, CaseIterable, Sendable {
     public var fontSize: CGFloat { switch self { case .small: 14; case .medium: 20; case .large: 30 } }
 }
 
-public enum Tool: String, Codable, CaseIterable, Sendable { case select, arrow, pen, rectangle, text, pixelate }
+public enum Tool: String, Codable, CaseIterable, Sendable { case select, arrow, pen, rectangle, text, pixelate, crop }
+
+/// What the hide tool (B) draws.
+public enum RedactMode: String, Codable, CaseIterable, Sendable { case pixelate, solid }
 
 public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: Codable, Equatable, Sendable {
@@ -32,6 +35,8 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case rectangle(CGRect)
         case text(origin: CGPoint, string: String)
         case pixelate(CGRect)
+        /// Solid fill in the annotation colour: hides text completely, unlike pixelation.
+        case solid(CGRect)
     }
 
     public var id: UUID
@@ -52,6 +57,7 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case .rectangle(let r): copy.kind = .rectangle(r.offsetBy(dx: d.dx, dy: d.dy))
         case .text(let o, let s): copy.kind = .text(origin: m(o), string: s)
         case .pixelate(let r): copy.kind = .pixelate(r.offsetBy(dx: d.dx, dy: d.dy))
+        case .solid(let r): copy.kind = .solid(r.offsetBy(dx: d.dx, dy: d.dy))
         }
         return copy
     }
@@ -66,18 +72,20 @@ public struct AnnotationDocument: Codable, Equatable, Sendable {
     /// Pixels per point of the screenshot (2 on Retina); sizes are given in points.
     public var scale: Double
     public var shapes: [Annotation]
+    /// Visible part of the screenshot in pixels; nil shows all. The original is never cut.
+    public var crop: CGRect?
 
-    public init(scale: Double, shapes: [Annotation] = []) {
-        (version, self.scale, self.shapes) = (Self.currentVersion, scale, shapes)
+    public init(scale: Double, shapes: [Annotation] = [], crop: CGRect? = nil) {
+        (version, self.scale, self.shapes, self.crop) = (Self.currentVersion, scale, shapes, crop)
     }
 
-    enum CodingKeys: String, CodingKey { case version, scale, shapes }
+    enum CodingKeys: String, CodingKey { case version, scale, shapes, crop }
 
     /// Files written before the editor existed have no scale; the caller supplies it from the image.
     public static func decode(_ data: Data, fallbackScale: Double) throws -> AnnotationDocument {
-        struct Loose: Decodable { var version: Int?; var scale: Double?; var shapes: [Annotation]? }
+        struct Loose: Decodable { var version: Int?; var scale: Double?; var shapes: [Annotation]?; var crop: CGRect? }
         let loose = try JSONDecoder().decode(Loose.self, from: data)
-        var doc = AnnotationDocument(scale: loose.scale ?? fallbackScale, shapes: loose.shapes ?? [])
+        var doc = AnnotationDocument(scale: loose.scale ?? fallbackScale, shapes: loose.shapes ?? [], crop: loose.crop)
         doc.version = loose.version ?? Self.currentVersion
         return doc
     }

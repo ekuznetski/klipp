@@ -31,9 +31,13 @@ final class CaptureOutput {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([item])
 
-        PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
+        if CaptureSettings.openEditorAfterCapture {
+            EditorWindowController.shared.openUnsaved(image, scale: scale)
+        } else {
+            PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
                                  onOpen: { EditorWindowController.shared.openLatest() },
                                  fileURL: { [weak self] in self?.dragURL() })
+        }
 
         let store = CaptureSettings.autosave ? CaptureStore(folder: CaptureSettings.folder) : nil
         let date = Date()
@@ -50,7 +54,8 @@ final class CaptureOutput {
                 switch result {
                 case .success(let record):
                     output.latest?.record = record
-                    EditorWindowController.shared.historyChanged()
+                    EditorWindowController.shared.captureSaved(image, as: record)
+                    HistoryCleaner.run()
                 case .failure(let error): if let store { output.reportSaveFailure(error, folder: store.folder) }
                 case nil: break
                 }
