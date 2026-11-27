@@ -37,6 +37,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var holdTimer: Timer?
     private var holdAnchor = CGPoint.zero
     private var penStraight = false
+    private var duplicateOnDrag = false
     private var textEditor: NSTextView?
     private var editingTextID: UUID?
     private var editingBackground = CGRect.null
@@ -281,6 +282,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             }
             if !model.selection.contains(hit.id) { setSelection([hit.id]) }
             if event.clickCount == 2, case .text = hit.kind { beginTextEdit(hit); return }
+            // Alt-drag moves a copy and leaves the original (as in Figma); a click alone copies nothing.
+            duplicateOnDrag = event.modifierFlags.contains(.option)
             drag = .moving(last: p)
             return
         }
@@ -344,6 +347,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             }
             reshapeCreating(id, start: start, to: p, flags: event.modifierFlags)
         case .moving(let last)?:
+            if duplicateOnDrag {
+                duplicateOnDrag = false
+                let copies = model.selectedShapes.map { s -> Annotation in var c = s; c.id = UUID(); return c }
+                // Part of the same live change as the move: one undo step removes the copy.
+                model.preview { $0 += copies }
+                model.selection = Set(copies.map(\.id))
+                selectionChanged()
+            }
             let moved = model.selectedShapes
             let d = CGVector(dx: p.x - last.x, dy: p.y - last.y)
             let ids = model.selection
@@ -388,6 +399,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         holdTimer?.invalidate()
         holdTimer = nil
         penStraight = false
+        duplicateOnDrag = false
         if case .cropping? = drag {
             // A click without a drag removes the crop.
             if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
