@@ -1,0 +1,92 @@
+import AppKit
+import KlippCore
+import ServiceManagement
+import SwiftUI
+
+@MainActor @Observable
+final class LaunchAtLoginModel {
+    private(set) var status = SMAppService.mainApp.status
+    private(set) var errorMessage: String?
+
+    var isOn: Bool { status == .enabled || status == .requiresApproval }
+
+    func refresh() { status = SMAppService.mainApp.status }
+
+    func set(_ enabled: Bool) {
+        errorMessage = nil
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            errorMessage = "Could not \(enabled ? "enable" : "disable") launch at login: \(error.localizedDescription)"
+        }
+        refresh()
+    }
+}
+
+struct SettingsView: View {
+    private let controller = HotkeyController.shared
+    @State private var launch = LaunchAtLoginModel()
+    @State private var hotkeyMessage: String?
+
+    var body: some View {
+        Form {
+            LabeledContent("Capture shortcut") {
+                HStack {
+                    Button(controller.isRecording ? "Press a shortcut..." : controller.hotkey.displayString) {
+                        toggleRecording()
+                    }
+                    .frame(minWidth: 140)
+                    Button("Reset") {
+                        controller.cancelRecording()
+                        controller.setHotkey(.defaultCapture)
+                        hotkeyMessage = nil
+                    }
+                    .disabled(controller.hotkey == .defaultCapture && !controller.isRecording)
+                }
+            }
+            if let hotkeyMessage {
+                Text(hotkeyMessage).font(.caption).foregroundStyle(.red)
+            }
+            if controller.mode == .carbon {
+                Text("Accessibility is not granted, so macOS may still open its own screenshot toolbar for Command-Shift-5.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Open Accessibility Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+
+            Toggle("Launch at login", isOn: Binding(get: { launch.isOn }, set: { launch.set($0) }))
+            if launch.status == .requiresApproval {
+                Text("Approve Klipp in System Settings > General > Login Items.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+            }
+            if let error = launch.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { launch.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launch.refresh()
+        }
+    }
+
+    private func toggleRecording() {
+        if controller.isRecording {
+            controller.cancelRecording()
+            return
+        }
+        hotkeyMessage = nil
+        controller.beginRecording { outcome in
+            switch outcome {
+            case .unsupported: hotkeyMessage = "Use at least one modifier (Command, Option, Control or Shift) with a key."
+            case .recorded, .cancelled: hotkeyMessage = nil
+            }
+        }
+    }
+}

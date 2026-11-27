@@ -12,3 +12,4 @@ xcuserdata/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+/build-hotkey/
