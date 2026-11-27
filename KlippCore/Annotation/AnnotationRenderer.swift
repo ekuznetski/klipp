@@ -75,6 +75,10 @@ public struct AnnotationRenderer: Sendable {
             let radius = min(cornerRadius + w / 2, rect.width / 2, rect.height / 2)
             ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
             ctx.strokePath()
+        case .ellipse(let r):
+            ctx.setStrokeColor(a.color.cgColor)
+            ctx.setLineWidth(w)
+            ctx.strokeEllipse(in: r.standardized)
         case .text:
             guard let layout = drawTextBackground(a, in: ctx) else { return }
             drawLines(layout, color: textInk(a).cgColor, in: ctx)
@@ -313,7 +317,7 @@ public struct AnnotationRenderer: Sendable {
         case .pen(let points, let style, let strength, _):
             return PenRenderer.path(points, style: style, strength: strength, width: w, isComplete: true).0
                 .boundingBox.insetBy(dx: -w, dy: -w)
-        case .rectangle(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
+        case .rectangle(let r), .ellipse(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
         case .text(let origin, let string):
             let box = textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
             guard let tip = a.tail, !box.contains(tip) else { return box }
@@ -344,6 +348,12 @@ public struct AnnotationRenderer: Sendable {
             let rect = r.standardized
             return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
                 && !rect.insetBy(dx: tolerance, dy: tolerance).contains(p)
+        case .ellipse(let r):
+            // On its outline: the distance from the ellipse, approximated along the radius.
+            let rect = r.standardized
+            let ra = max(rect.width / 2, 1), rb = max(rect.height / 2, 1)
+            let n = (pow((p.x - rect.midX) / ra, 2) + pow((p.y - rect.midY) / rb, 2)).squareRoot()
+            return abs(n - 1) * min(ra, rb) <= tolerance
         case .text, .pixelate, .solid, .counter:
             return bounds(a).contains(p)
         case .marker(let points):

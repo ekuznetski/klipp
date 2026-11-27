@@ -68,6 +68,7 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         /// `penVersion` pins how the stroke is drawn, so retuning the pen never changes saved strokes.
         case pen(points: [CGPoint], style: PenStyle, strength: Double, penVersion: Int)
         case rectangle(CGRect)
+        case ellipse(CGRect)
         case text(origin: CGPoint, string: String)
         case pixelate(CGRect)
         /// Solid fill in the annotation colour: hides text completely, unlike pixelation.
@@ -100,6 +101,7 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case .arrow(let a, let b): copy.kind = .arrow(from: m(a), to: m(b))
         case .pen(let pts, let s, let k, let v): copy.kind = .pen(points: pts.map(m), style: s, strength: k, penVersion: v)
         case .rectangle(let r): copy.kind = .rectangle(r.offsetBy(dx: d.dx, dy: d.dy))
+        case .ellipse(let r): copy.kind = .ellipse(r.offsetBy(dx: d.dx, dy: d.dy))
         case .text(let o, let s): copy.kind = .text(origin: m(o), string: s)
         case .pixelate(let r): copy.kind = .pixelate(r.offsetBy(dx: d.dx, dy: d.dy))
         case .solid(let r): copy.kind = .solid(r.offsetBy(dx: d.dx, dy: d.dy))

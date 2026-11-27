@@ -66,6 +66,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var holdTimer: Timer?
     private var holdAnchor = CGPoint.zero
     private var penStraight = false
+    /// The stroke snapped to a shape: further dragging leaves it alone until the mouse is released.
+    private var shapeSnapped = false
     /// While straightened: the part of the stroke kept as drawn, and where the straight part starts.
     private var straightPrefix: [CGPoint] = []
     private var straightFrom = CGPoint.zero
@@ -296,7 +298,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func handles(_ a: Annotation) -> [(handle: Handle, point: CGPoint)] {
         switch a.kind {
         case .arrow(let from, let to): return [(.arrowStart, from), (.arrowEnd, to)]
-        case .rectangle(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
+        case .rectangle(let r), .ellipse(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
             let s = r.standardized
             return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
                     (.corner(2), CGPoint(x: s.maxX, y: s.maxY)), (.corner(3), CGPoint(x: s.minX, y: s.maxY))]
@@ -416,6 +418,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let p = point(event)
         switch drag {
         case .creating(let id, let start)?:
+            if shapeSnapped { return }
             if penStraight {
                 straighten(id, to: p, snap: event.modifierFlags.contains(.shift))
                 return
@@ -498,6 +501,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case (.pixelate, .corner): a.kind = .pixelate(rect)
                 case (.solid, .corner): a.kind = .solid(rect)
                 case (.spotlight, .corner): a.kind = .spotlight(rect)
+                case (.ellipse, .corner): a.kind = .ellipse(rect)
                 case (.text(let origin, _), .tailBase):
                     let box = self.renderer.textBackgroundRect(a) ?? .null
                     let q = CGPoint(x: min(max(p.x, box.minX), box.maxX), y: min(max(p.y, box.minY), box.maxY))
@@ -522,6 +526,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         holdTimer?.invalidate()
         holdTimer = nil
         penStraight = false
+        shapeSnapped = false
         duplicateOnDrag = false
         if case .cropMove? = drag { model.endLive(); changed(); return }
         if case .cropResize? = drag {
@@ -564,7 +569,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let minSize = 3 * renderer.scale
         switch a.kind {
         case .arrow(let f, let t): return hypot(t.x - f.x, t.y - f.y) < minSize
-        case .rectangle(let r), .pixelate(let r), .solid(let r), .spotlight(let r): return abs(r.width) < minSize || abs(r.height) < minSize
+        case .rectangle(let r), .ellipse(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
+            return abs(r.width) < minSize || abs(r.height) < minSize
         case .marker(let pts): return pts.count < 2
         case .pen, .text, .counter: return false
         }
@@ -576,7 +582,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case (.arrow(_, let to), .arrowStart): return to
         case (.arrow(let from, _), .arrowEnd): return from
         case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)), (.solid(let r), .corner(let i)),
-             (.spotlight(let r), .corner(let i)):
+             (.spotlight(let r), .corner(let i)), (.ellipse(let r), .corner(let i)):
             let s = r.standardized
             return [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
                     CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][i]
@@ -786,6 +792,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .pen(let p, _, _, _), .marker(let p): pts = p
         default: return
         }
+        // A closed pen stroke that looks like a rectangle or an ellipse snaps to a clean one.
+        if case .pen = kind, let shape = ShapeRecognizer.recognize(pts) {
+            Log.editor.info("snapped a stroke to \(String(describing: shape), privacy: .public)")
+            change(id, live: true) { a in
+                switch shape {
+                case .rectangle(let r): a.kind = .rectangle(r)
+                case .ellipse(let r): a.kind = .ellipse(r)
+                }
+            }
+            shapeSnapped = true
+            return
+        }
         // A roughly straight stroke becomes a line from its start; a complex one keeps its shape and
         // only its last stretch, after the last turn, becomes straight.
         let k = StraightLine.straightTailStart(pts, tolerance: { [scale = renderer.scale] in max(6 * scale, $0 * 0.08) })
@@ -815,6 +833,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Shift or Alt pressed or released while drawing: apply it at once, without a mouse move.
     override func flagsChanged(with event: NSEvent) {
         guard case .creating(let id, let start)? = drag, let window else { return super.flagsChanged(with: event) }
+        if shapeSnapped { return }
         let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         if penStraight {
             straighten(id, to: p, snap: event.modifierFlags.contains(.shift))
@@ -845,6 +864,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             case .pixelate: a.kind = .pixelate(rect)
             case .solid: a.kind = .solid(rect)
             case .spotlight: a.kind = .spotlight(rect)
+            case .ellipse: a.kind = .ellipse(rect)
             case .marker(var pts):
                 // Shift: a straight highlight from the start, at 15-degree steps.
                 if shift { a.kind = .marker(points: [start, StraightLine.end(from: start, to: p, snap: true)]) } else { pts.append(p); a.kind = .marker(points: pts) }
