@@ -45,7 +45,9 @@ final class CaptureOutput {
         // Swift concurrency's cooperative threads.
         DispatchQueue.global(qos: .userInitiated).async {
             let (own, png) = job.wait()
-            let result: Result<CaptureRecord, Error>? = store.map { s in Result { try s.save(png: png, date: date) } }
+            let result: Result<CaptureRecord, Error>? = store.map { s in
+                Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date) }
+            }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
                 guard output.generation == gen else { return }
@@ -86,11 +88,13 @@ final class CaptureOutput {
     }
 }
 
-/// Encodes one capture off the main thread, once. Also the clipboard's data provider: an app that
-/// pastes before the encode finishes waits for it; TIFF is made only if an app asks for it.
+/// Prepares one capture off the main thread, once: its own copy of the pixels (the original, kept
+/// for editing) and the finished image with rounded corners, encoded as PNG. Also the clipboard's
+/// data provider: an app that pastes before the encode finishes waits for it; TIFF is made only if
+/// an app asks for it.
 final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
     private let condition = NSCondition()
-    private var result: (own: CGImage, png: Data)?
+    private var result: (own: CGImage, finished: CGImage, png: Data)?
     private let scale: CGFloat
 
     init(image: CGImage, scale: CGFloat) {
@@ -98,26 +102,36 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
         super.init()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let own = Self.copy(image) ?? image
-            let png = Self.bitmap(own, scale: scale).representation(using: .png, properties: [:]) ?? Data()
+            let finished = AnnotationRenderer(scale: Double(scale)).flatten([], original: own) ?? own
+            let png = Self.encode(finished, scale: scale)
             condition.lock()
-            result = (own, png)
+            result = (own, finished, png)
             condition.broadcast()
             condition.unlock()
         }
     }
 
     func wait() -> (own: CGImage, png: Data) {
+        let r = waitAll()
+        return (r.own, r.png)
+    }
+
+    private func waitAll() -> (own: CGImage, finished: CGImage, png: Data) {
         condition.lock()
         defer { condition.unlock() }
         while result == nil { condition.wait() }
         return result!
     }
 
+    static func encode(_ image: CGImage, scale: CGFloat) -> Data {
+        bitmap(image, scale: scale).representation(using: .png, properties: [:]) ?? Data()
+    }
+
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        let (own, png) = wait()
+        let (_, finished, png) = waitAll()
         switch type {
         case .png: item.setData(png, forType: .png)
-        case .tiff: if let tiff = Self.bitmap(own, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        case .tiff: if let tiff = Self.bitmap(finished, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }
         default: break
         }
     }

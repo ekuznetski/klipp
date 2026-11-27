@@ -60,8 +60,9 @@ struct AnnotationTests {
         let stripes = ctx.makeImage()!
         let px = Annotation(kind: .pixelate(CGRect(x: 0, y: 0, width: 64, height: 64)), color: red, size: .medium)
         let out = renderer.flatten([px], original: stripes)!
-        #expect(pixel(out, 0, 0) == pixel(out, 15, 15), "one 16-pixel block (8 pt at 2x) is one colour")
-        #expect(pixel(out, 0, 0).r > 40 && pixel(out, 0, 0).r < 215, "stripes averaged, not kept")
+        // A block away from the rounded corners: pixels 16-31.
+        #expect(pixel(out, 16, 16) == pixel(out, 31, 31), "one 16-pixel block (8 pt at 2x) is one colour")
+        #expect(pixel(out, 16, 16).r > 40 && pixel(out, 16, 16).r < 215, "stripes averaged, not kept")
         let partial = Annotation(kind: .pixelate(CGRect(x: 10, y: 10, width: 20, height: 20)), color: red, size: .medium)
         let cut = renderer.flatten([partial], original: stripes)!
         #expect(pixel(cut, 29, 29).r > 40 && pixel(cut, 29, 29).r < 215, "covers the whole rect, right and bottom edges too")
@@ -214,7 +215,7 @@ struct AnnotationTests {
         let out = renderer.flatten([arrow], original: blank(gray: 0.5))!
         #expect(out.width == Int(canvas.width) && out.height == 120)
         let dx = Int(-canvas.minX)
-        #expect(pixel(out, 2, 2) == pixel(blank(gray: 0.5), 2, 2), "added area has the edge colour")
+        #expect(pixel(out, 2, 60) == pixel(blank(gray: 0.5), 2, 60), "added area has the edge colour")
         #expect(pixel(out, dx + 150, 10) == pixel(blank(gray: 0.5), 150, 10), "image is not moved inside")
         #expect(pixel(out, dx - 40, 60).r > 200 && pixel(out, dx - 40, 60).g < 60, "arrow is drawn outside the image")
     }
@@ -235,5 +236,21 @@ struct AnnotationTests {
     @Test func edgeColourIsTheAverageOfTheBorder() {
         let c = AnnotationRenderer.edgeColor(blank(gray: 1))
         #expect(c.r > 0.97 && c.g > 0.97 && c.b > 0.97)
+    }
+
+    @Test func finishedImagesHaveTransparentRoundedCorners() {
+        let out = renderer.flatten([], original: blank(gray: 1))!
+        #expect(alpha(out, 0, 0) == 0 && alpha(out, 199, 119) == 0, "corners are cut")
+        #expect(alpha(out, 100, 0) == 255 && alpha(out, 0, 60) == 255, "edges stay")
+        let cut = renderer.flatten([], original: blank(gray: 1), crop: CGRect(x: 50, y: 30, width: 60, height: 40))!
+        #expect(alpha(cut, 0, 0) == 0 && alpha(cut, 30, 20) == 255, "a crop is rounded too")
+    }
+
+    private func alpha(_ image: CGImage, _ x: Int, _ y: Int) -> Int {
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return Int(ctx.data!.assumingMemoryBound(to: UInt8.self)[3])
     }
 }

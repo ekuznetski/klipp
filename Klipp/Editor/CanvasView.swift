@@ -42,10 +42,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         self.model = EditorModel(shapes: document.shapes, crop: document.crop)
         super.init(frame: .zero)
         wantsLayer = true
+        // The paper is the finished image's shape: the canvas with rounded corners, filled past the
+        // screenshot with its edge colour; the screenshot is a sublayer, drawn by the GPU.
         background.wantsLayer = true
-        background.layer?.contents = original
-        background.layer?.contentsGravity = .resize
-        background.layer?.magnificationFilter = .nearest
+        background.layer?.masksToBounds = true
+        imageLayer.contents = original
+        imageLayer.contentsGravity = .resize
+        imageLayer.magnificationFilter = .nearest
+        background.layer?.addSublayer(imageLayer)
         container.addSubview(background)
         container.addSubview(self)
         layoutCanvas()
@@ -80,7 +84,22 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         canvasRect = canvas
         let s = renderer.scale
         container.setFrameSize(CGSize(width: work.width / s, height: work.height / s))
-        background.frame = CGRect(x: -work.minX / s, y: -work.minY / s, width: imageRect.width / s, height: imageRect.height / s)
+        background.frame = CGRect(x: (canvas.minX - work.minX) / s, y: (canvas.minY - work.minY) / s,
+                                  width: canvas.width / s, height: canvas.height / s)
+        background.layer?.cornerRadius = min(renderer.imageCornerRadius, canvas.width / 2, canvas.height / 2) / s
+        if canvas != imageRect {
+            let fill = edgeColor ?? AnnotationRenderer.edgeColor(original)
+            edgeColor = fill
+            background.layer?.backgroundColor = fill.cgColor
+        } else {
+            background.layer?.backgroundColor = nil
+        }
+        // The paper's layer is not flipped: y goes up from the canvas bottom.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = CGRect(x: -canvas.minX / s, y: (canvas.maxY - imageRect.height) / s,
+                                  width: imageRect.width / s, height: imageRect.height / s)
+        CATransaction.commit()
         frame = container.bounds
         setBoundsSize(work.size)
         setBoundsOrigin(work.origin)
@@ -115,6 +134,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// A view that implements draw(_:) owns its layer's contents, so the image needs its own view.
     let container = FlippedView()
     private let background = NSView()
+    private let imageLayer = CALayer()
 
     required init?(coder: NSCoder) { nil }
 
@@ -134,7 +154,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         edgeColor = nil
         canvasRect = .null
         layoutCanvas()
-        background.layer?.contents = original
+        imageLayer.contents = original
         selectionChanged()
         needsDisplay = true
     }
@@ -145,15 +165,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        if canvasRect != imageRect {
-            // The canvas past the screenshot, filled like the saved image.
-            let fill = edgeColor ?? AnnotationRenderer.edgeColor(original)
-            edgeColor = fill
-            ctx.setFillColor(fill.cgColor)
-            ctx.addRect(canvasRect)
-            ctx.addRect(imageRect)
-            ctx.fillPath(using: .evenOdd)
-        }
+        // Shapes are cut at the rounded corners, like the saved image; selection marks are not.
+        ctx.saveGState()
+        ctx.addPath(renderer.roundedOutline(canvasRect))
+        ctx.clip()
         for a in model.shapes where a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
@@ -162,6 +177,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             // The text field is transparent: the same background as the finished text goes under it.
             renderer.drawTextBackground(editing, in: ctx)
         }
+        ctx.restoreGState()
         if let crop = model.crop {
             // Outside the crop is dimmed, not hidden, so the crop can be widened again.
             let path = CGMutablePath()

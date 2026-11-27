@@ -79,40 +79,32 @@ public struct AnnotationRenderer: Sendable {
 
     func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPadding, dy: -textPadding / 2) }
 
-    /// The image with all annotations burned in, cut to `crop` when given. Crop and shapes are in
-    /// the original's pixel space; the canvas may extend beyond the original (see `canvasRect`).
-    public func flatten(_ shapes: [Annotation], original: CGImage, crop: CGRect?) -> CGImage? {
+    /// The finished image: annotations burned in, on the canvas enlarged for shapes past the
+    /// original (see `canvasRect`), cut to `crop` when given, with rounded corners (transparent
+    /// outside them). Crop and shapes are in the original's pixel space.
+    public func flatten(_ shapes: [Annotation], original: CGImage, crop: CGRect? = nil) -> CGImage? {
         let canvas = canvasRect(imageSize: CGSize(width: original.width, height: original.height),
                                 shapes: shapes, bounds: bounds)
-        guard let full = flatten(shapes, original: original, canvas: canvas) else { return nil }
-        guard let crop else { return full }
-        let r = crop.standardized.integral.intersection(canvas)
-        guard r.width >= 1, r.height >= 1 else { return full }
-        // CGImage cropping is in the result's own top-left pixel space, which starts at the canvas origin.
-        return full.cropping(to: r.offsetBy(dx: -canvas.minX, dy: -canvas.minY))
-    }
-
-    /// The image with all annotations burned in. Shapes that reach past the original's edges
-    /// enlarge the result; the added area is filled with the original's edge colour.
-    public func flatten(_ shapes: [Annotation], original: CGImage) -> CGImage? {
-        flatten(shapes, original: original, canvas: canvasRect(imageSize: CGSize(width: original.width, height: original.height),
-                                                               shapes: shapes, bounds: bounds))
-    }
-
-    private func flatten(_ shapes: [Annotation], original: CGImage, canvas: CGRect) -> CGImage? {
-        guard let ctx = CGContext(data: nil, width: Int(canvas.width), height: Int(canvas.height), bitsPerComponent: 8,
+        var area = canvas
+        if let crop {
+            let r = crop.standardized.integral.intersection(canvas)
+            if r.width >= 1, r.height >= 1 { area = r }
+        }
+        guard let ctx = CGContext(data: nil, width: Int(area.width), height: Int(area.height), bitsPerComponent: 8,
                                   bytesPerRow: 0, space: original.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
         let w = CGFloat(original.width), h = CGFloat(original.height)
         // y-down, origin at the original's top-left, like the editor.
-        ctx.translateBy(x: 0, y: canvas.height)
+        ctx.translateBy(x: 0, y: area.height)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.translateBy(x: -canvas.minX, y: -canvas.minY)
+        ctx.translateBy(x: -area.minX, y: -area.minY)
+        ctx.addPath(roundedOutline(area))
+        ctx.clip()
         let image = CGRect(x: 0, y: 0, width: w, height: h)
-        if canvas != image {
+        if !image.contains(area) {
             ctx.setFillColor(Self.edgeColor(original).cgColor)
-            ctx.fill(canvas)
+            ctx.fill(area)
         }
         ctx.saveGState()
         ctx.translateBy(x: 0, y: h)
@@ -121,6 +113,15 @@ public struct AnnotationRenderer: Sendable {
         ctx.restoreGState()
         draw(shapes, original: original, in: ctx)
         return ctx.makeImage()
+    }
+
+    /// Corner radius of finished images.
+    public var imageCornerRadius: CGFloat { 8 * scale }
+
+    /// Outline of a finished image covering `rect`.
+    public func roundedOutline(_ rect: CGRect) -> CGPath {
+        let r = min(imageCornerRadius, rect.width / 2, rect.height / 2)
+        return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
     }
 
     // MARK: Canvas

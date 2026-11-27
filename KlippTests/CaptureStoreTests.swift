@@ -24,14 +24,15 @@ struct CaptureStoreTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = CaptureStore(folder: folder)
         let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let original = Data([0x89, 0x50, 0x4E, 0x48])
 
-        let first = try store.save(png: png, date: date)
-        let second = try store.save(png: png, date: date)
+        let first = try store.save(png: png, original: original, date: date)
+        let second = try store.save(png: png, original: original, date: date)
 
         #expect(first.name != second.name)
         for r in [first, second] {
             #expect(try Data(contentsOf: r.pngURL) == png)
-            #expect(try Data(contentsOf: r.originalURL) == png)
+            #expect(try Data(contentsOf: r.originalURL) == original)
             #expect(try Data(contentsOf: r.annotationsURL) == CaptureStore.emptyAnnotations)
         }
         #expect(store.list().map(\.name) == [second.name, first.name])
@@ -50,7 +51,7 @@ struct CaptureStoreTests {
             for i in 0..<8 {
                 group.addTask {
                     let png = Data([UInt8(i)])
-                    return (try store.save(png: png, date: date), png)
+                    return (try store.save(png: png, original: png, date: date), png)
                 }
             }
             return try await group.reduce(into: []) { $0.append($1) }
@@ -66,8 +67,8 @@ struct CaptureStoreTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = CaptureStore(folder: folder)
-        let saved = try (0..<11).map { _ in try store.save(png: Data([1]), date: date) }
-        let later = try store.save(png: Data([2]), date: date.addingTimeInterval(60))
+        let saved = try (0..<11).map { _ in try store.save(png: Data([1]), original: Data([1]), date: date) }
+        let later = try store.save(png: Data([2]), original: Data([2]), date: date.addingTimeInterval(60))
         try Data().write(to: folder.appendingPathComponent(".klipp/.DS_Store"))
         let listed = store.list().map(\.name)
         #expect(listed.first == later.name)

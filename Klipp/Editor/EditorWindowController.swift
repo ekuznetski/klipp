@@ -308,7 +308,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         canvas.commitText()
         let original = canvas.original, scale = CGFloat(canvas.renderer.scale), store = self.store
         saveQueue.async {
-            guard let png = Self.png(original, scale: scale), let saved = try? store.save(png: png, date: Date()) else { return }
+            guard let png = Self.png(original, scale: scale), let saved = try? store.save(png: png, original: png, date: Date()) else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 guard editor.canvas?.original === original else { return }
