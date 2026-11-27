@@ -55,6 +55,10 @@ Klipp asks for two permissions, each once:
 | Cmd+=, Cmd+-, Cmd+0, Cmd+9 | Zoom in, out, actual size, fit (also pinch or Cmd+scroll) |
 | Esc | Deselect, then close the window |
 
+A shape can be started anywhere in the window: one that reaches past the screenshot (an arrow with a
+caption beside the image, say) enlarges the image, filled with the colour of the screenshot's edge, and
+the image shrinks back when the shape is moved in or deleted. Finished images have rounded corners.
+
 Shortcuts use physical keys, so they work with any keyboard layout. Shapes stay editable: reopen any
 screenshot from the history to move an arrow, change a colour or rewrite text. Edits save themselves.
 
