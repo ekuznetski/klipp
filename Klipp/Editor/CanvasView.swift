@@ -32,6 +32,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private enum Handle { case arrowStart, arrowEnd, corner(Int) }
 
     private var drag: Drag?
+    /// Pen hold-to-straighten: the stroke becomes a straight line once the mouse rests this long.
+    private static let holdToStraighten: TimeInterval = 0.5
+    private var holdTimer: Timer?
+    private var holdAnchor = CGPoint.zero
+    private var penStraight = false
     private var textEditor: NSTextView?
     private var editingTextID: UUID?
     private var editingBackground = CGRect.null
@@ -308,6 +313,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let a = Annotation(kind: kind, color: color, size: size)
         model.preview { $0.append(a) }
         drag = .creating(a.id, start: p)
+        if tool == .pen { penStraight = false; restartHoldTimer(at: p) }
         invalidate([a.id])
     }
 
@@ -315,8 +321,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let p = point(event)
         switch drag {
         case .creating(let id, let start)?:
+            if penStraight {
+                straighten(id, to: p, snap: event.modifierFlags.contains(.shift))
+                return
+            }
             if case .pen(let pts, _, _, _)? = model.shapes.first(where: { $0.id == id })?.kind, let last = pts.last,
                let a = model.shapes.first(where: { $0.id == id }) {
+                // Moving on restarts the wait; small jitter of a resting hand does not.
+                if hypot(p.x - holdAnchor.x, p.y - holdAnchor.y) > 3 * renderer.scale { restartHoldTimer(at: p) }
                 // A growing stroke repaints only around its newest segment, not its whole outline.
                 model.preview { shapes in
                     if let i = shapes.firstIndex(where: { $0.id == id }),
@@ -327,6 +339,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 let pad = renderer.lineWidth(a) * 3 + 4
                 setNeedsDisplay(CGRect(x: min(last.x, p.x), y: min(last.y, p.y), width: abs(p.x - last.x), height: abs(p.y - last.y))
                     .insetBy(dx: -pad, dy: -pad).insetBy(dx: -40 * renderer.scale, dy: -40 * renderer.scale))
+                layoutCanvas()
                 return
             }
             change(id, live: true) { a in
@@ -381,6 +394,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         // No drag: a selection click, or a text click whose edit owns its own undo step.
         guard drag != nil else { return }
         defer { drag = nil }
+        holdTimer?.invalidate()
+        holdTimer = nil
+        penStraight = false
         if case .cropping? = drag {
             // A click without a drag removes the crop.
             if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
@@ -551,6 +567,45 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case #selector(paste(_:)): return NSPasteboard.general.data(forType: Self.shapesType) != nil
         default: return true
         }
+    }
+
+    // MARK: Straight pen lines
+
+    private func restartHoldTimer(at p: CGPoint) {
+        holdAnchor = p
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: Self.holdToStraighten, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.holdElapsed() }
+        }
+    }
+
+    /// The mouse rested on a pen stroke: from now on it is a straight line from its start.
+    private func holdElapsed() {
+        holdTimer = nil
+        guard case .creating(let id, _)? = drag, !penStraight,
+              case .pen(let pts, _, _, _)? = model.shapes.first(where: { $0.id == id })?.kind,
+              let first = pts.first, let last = pts.last,
+              hypot(last.x - first.x, last.y - first.y) > 10 * renderer.scale else { return }
+        penStraight = true
+        straighten(id, to: last, snap: NSEvent.modifierFlags.contains(.shift))
+    }
+
+    private func straighten(_ id: UUID, to p: CGPoint, snap: Bool) {
+        change(id, live: true) { a in
+            guard case .pen(let pts, let s, let k, let v) = a.kind, let first = pts.first else { return }
+            let end = StraightLine.end(from: first, to: p, snap: snap)
+            a.kind = .pen(points: StraightLine.points(from: first, to: end, spacing: 2 * renderer.scale),
+                          style: s, strength: k, penVersion: v)
+        }
+        layoutCanvas()
+    }
+
+    /// Shift pressed or released while a straight line is held still: snap or unsnap it at once.
+    override func flagsChanged(with event: NSEvent) {
+        guard penStraight, case .creating(let id, _)? = drag,
+              let window else { return super.flagsChanged(with: event) }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        straighten(id, to: p, snap: event.modifierFlags.contains(.shift))
     }
 
     // MARK: Text editing
