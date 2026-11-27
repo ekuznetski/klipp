@@ -69,9 +69,7 @@ final class CaptureOverlayView: NSView {
     private let pointerShade = CAShapeLayer()
     private let pointer = CAShapeLayer()
     private static let pointerArm: CGFloat = 10
-    private let loupe = CALayer()
-    private let loupeImage = CALayer()
-    private let loupeCross = CAShapeLayer()
+    private let loupe = LoupeLayer()
 
     private var dragStart: CGPoint?
     private var selection: CGRect = .null
@@ -79,8 +77,6 @@ final class CaptureOverlayView: NSView {
     private var lastHighlight: CGRect?
     private var trackingArea: NSTrackingArea?
 
-    private static let loupeSize: CGFloat = 120
-    private static let loupeZoom: CGFloat = 8
     private static let clickSlop: CGFloat = 3
 
     init(frame: CGRect, windows: [CGRect], onFinish: @escaping (CGRect?) -> Void) {
@@ -149,26 +145,7 @@ final class CaptureOverlayView: NSView {
         sizeLabel.isHidden = true
         root.addSublayer(sizeLabel)
 
-        let s = Self.loupeSize
-        loupe.frame = CGRect(x: 0, y: 0, width: s, height: s)
-        loupe.cornerRadius = s / 2
-        loupe.masksToBounds = true
-        loupe.borderColor = NSColor.white.cgColor
-        loupe.borderWidth = 2
-        loupe.isHidden = true
-        loupeImage.frame = loupe.bounds
-        loupeImage.magnificationFilter = .nearest
-        loupeImage.contentsGravity = .resize
-        loupe.addSublayer(loupeImage)
-        let cross = CGMutablePath()
-        cross.move(to: CGPoint(x: s / 2, y: 0)); cross.addLine(to: CGPoint(x: s / 2, y: s))
-        cross.move(to: CGPoint(x: 0, y: s / 2)); cross.addLine(to: CGPoint(x: s, y: s / 2))
-        loupeCross.path = cross
-        loupeCross.strokeColor = NSColor.systemRed.withAlphaComponent(0.8).cgColor
-        loupeCross.lineWidth = 1
-        loupeCross.frame = loupe.bounds
-        loupe.addSublayer(loupeCross)
-        root.addSublayer(loupe)
+        root.addSublayer(loupe.host)
 
         updateDim()
         CATransaction.commit()
@@ -188,7 +165,7 @@ final class CaptureOverlayView: NSView {
     func releaseFrame() {
         image = nil
         frozenLayer.contents = nil
-        loupeImage.contents = nil
+        loupe.releaseFrame()
     }
 
     func setFrozen(_ image: CGImage) {
@@ -196,7 +173,7 @@ final class CaptureOverlayView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         frozenLayer.contents = image
-        loupeImage.contents = image
+        loupe.setFrozen(image, viewWidth: bounds.width)
         CATransaction.commit()
         // The loupe and the window under the cursor show at once, not on the first mouse move.
         refreshAtMouse()
@@ -351,21 +328,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func updateLoupe(at p: CGPoint) {
-        guard image != nil else { loupe.isHidden = true; return }
-        let s = Self.loupeSize
-        let span = s / Self.loupeZoom
-        loupeImage.contentsRect = CGRect(x: (p.x - span / 2) / bounds.width, y: (p.y - span / 2) / bounds.height,
-                                         width: span / bounds.width, height: span / bounds.height)
-        var origin = CGPoint(x: p.x + 24, y: p.y + 24)
-        if origin.x + s > bounds.width { origin.x = p.x - 24 - s }
-        if origin.y + s > bounds.height { origin.y = p.y - 24 - s }
-        loupe.frame.origin = origin
-        if loupe.isHidden {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.duration = 0.15
-            loupe.add(fade, forKey: "fade")
-        }
-        loupe.isHidden = false
+        guard image != nil else { loupe.hide(); return }
+        loupe.move(to: p, in: bounds.size)
     }
 }
