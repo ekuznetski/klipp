@@ -17,8 +17,8 @@ final class PenBenchWindow: NSWindow {
         let grid = NSGridView(views: [Array(canvases[0..<3]), Array(canvases[3..<6])])
         grid.rowSpacing = 8
         grid.columnSpacing = 8
-        (0..<grid.numberOfColumns).forEach { grid.column(at: $0).width = 380 }
-        (0..<grid.numberOfRows).forEach { grid.row(at: $0).height = 320 }
+        grid.xPlacement = .fill
+        grid.yPlacement = .fill
 
         let slider = NSSlider(value: model.strength, minValue: 0, maxValue: 1,
                               target: self, action: #selector(strengthChanged(_:)))
@@ -74,6 +74,9 @@ final class PenBenchCanvas: NSView {
         self.variant = variant
         self.model = model
         super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
     }
 
     required init?(coder: NSCoder) { nil }
