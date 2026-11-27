@@ -29,3 +29,19 @@ targets:
       configs:
         Release:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+  KlippTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [KlippTests]
+    dependencies:
+      - target: Klipp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Klipp:
+    build:
+      targets:
+        Klipp: all
+    test:
+      targets: [KlippTests]
