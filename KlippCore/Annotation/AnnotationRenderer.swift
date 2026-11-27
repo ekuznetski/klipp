@@ -15,8 +15,8 @@ public struct AnnotationRenderer: Sendable {
     public func fontSize(_ a: Annotation) -> CGFloat { a.size.fontSize * scale }
     var cornerRadius: CGFloat { 4 * scale }
     /// Space around a text inside its background: more at the sides than above and below.
-    var textPaddingX: CGFloat { 4 * scale }
-    var textPaddingY: CGFloat { 2 * scale }
+    var textPaddingX: CGFloat { 7 * scale }
+    var textPaddingY: CGFloat { 3 * scale }
     var pixelBlock: CGFloat { 8 * scale }
 
     // MARK: Drawing
