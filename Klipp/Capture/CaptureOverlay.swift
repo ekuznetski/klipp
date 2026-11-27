@@ -284,11 +284,22 @@ final class CaptureOverlayView: NSView {
         path.addRect(bounds)
         if let highlight { path.addRect(highlight) }
         dimLayer.path = path
+        let hidden: Bool
         switch dimMode {
-        case .never: dimLayer.isHidden = true
-        case .whileDragging: dimLayer.isHidden = selection.isNull
-        case .always: dimLayer.isHidden = false
+        case .never: hidden = true
+        case .whileDragging: hidden = selection.isNull
+        case .always: hidden = false
         }
+        if dimLayer.isHidden, !hidden, dimMode == .whileDragging {
+            // Fade in when a drag starts instead of switching on at once.
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.2
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            dimLayer.add(fade, forKey: "fade")
+        }
+        dimLayer.isHidden = hidden
         let border = highlight.map { CGPath(rect: $0.insetBy(dx: -0.5, dy: -0.5), transform: nil) }
         borderLayer.path = border
         borderShade.path = border
