@@ -435,11 +435,33 @@ private final class ZoomingScrollView: NSScrollView {
             super.scrollWheel(with: event)
             return
         }
-        let factor = pow(1.01, event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 8))
-        let m = min(max(magnification * factor, minMagnification), maxMagnification)
-        setMagnification(m, centeredAt: contentView.convert(event.locationInWindow, from: nil))
-        onZoom?()
+        let point = contentView.convert(event.locationInWindow, from: nil)
+        if event.hasPreciseScrollingDeltas {
+            // A trackpad sends many small deltas: follow the fingers directly.
+            let m = min(max(magnification * pow(1.01, event.scrollingDeltaY), minMagnification), maxMagnification)
+            setMagnification(m, centeredAt: point)
+            onZoom?()
+            return
+        }
+        // A mouse wheel sends coarse notches: glide to the new zoom instead of jumping; notches in
+        // quick succession add up to one movement.
+        let base = zoomTarget ?? magnification
+        let target = min(max(base * pow(1.01, event.scrollingDeltaY * 8), minMagnification), maxMagnification)
+        zoomTarget = target
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.15
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().setMagnification(target, centeredAt: point)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.zoomTarget == target else { return }
+                self.zoomTarget = nil
+                self.onZoom?()
+            }
+        })
     }
+
+    private var zoomTarget: CGFloat?
 
     override func magnify(with event: NSEvent) {
         super.magnify(with: event)
