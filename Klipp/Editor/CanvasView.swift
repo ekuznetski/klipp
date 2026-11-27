@@ -116,8 +116,19 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func layoutCanvas() {
         let canvas = renderer.canvasRect(imageSize: imageRect.size, shapes: model.shapes, bounds: cachedBounds)
         let clip = canvasRect.isNull ? nil : enclosingScrollView?.contentView
-        var work = canvas.insetBy(dx: -Self.workMargin * renderer.scale, dy: -Self.workMargin * renderer.scale)
-        if let clip { work = work.union(convert(clip.bounds, from: clip)) }
+        let margin = Self.workMargin * renderer.scale
+        var work: CGRect
+        if let clip {
+            // Covers what the window shows, so a shape can start anywhere in it. The margin past the
+            // canvas is added only along an axis where the canvas does not fit: a fitted image
+            // scrolls nowhere, a zoomed one scrolls to its edges plus room for a caption outside.
+            let visible = convert(clip.bounds, from: clip)
+            work = canvas.union(visible)
+            if canvas.width > visible.width { work = work.insetBy(dx: -margin, dy: 0) }
+            if canvas.height > visible.height { work = work.insetBy(dx: 0, dy: -margin) }
+        } else {
+            work = canvas.insetBy(dx: -margin, dy: -margin)
+        }
         work = work.integral
         guard canvas != canvasRect || work != bounds else { return }
         let before = clip.map { convert(CGPoint.zero, to: $0) }

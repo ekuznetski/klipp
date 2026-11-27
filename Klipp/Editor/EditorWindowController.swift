@@ -159,8 +159,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             canvas?.zoomChanged()
             if let m = self?.scrollView?.magnification { self?.toolbar?.setZoom(m) }
         }
+        // Scroll bars only when there is something to scroll (a zoomed-in image).
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
         scroll.allowsMagnification = true
         scroll.minMagnification = 0.05
         scroll.maxMagnification = 16
