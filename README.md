@@ -45,7 +45,7 @@ Klipp asks for two permissions, each once:
 | Key | Action |
 |---|---|
 | V | Select: click, Shift-click, or drag a frame to select several shapes |
-| A / P / R / T | Arrow / pen / rectangle / text |
+| A / P / R / T | Arrow / pen / rectangle / text; the arrow is classic, ink (drawn by hand) or open-headed, switched in the toolbar |
 | H | Marker: translucent highlight (Shift or holding still makes it straight) |
 | N | Numbered step: each click places the next number |
 | S | Spotlight: everything outside the area is dimmed |
