@@ -31,7 +31,8 @@ final class CaptureOutput {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([item])
 
-        PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation, onOpen: {},
+        PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
+                                 onOpen: { EditorWindowController.shared.openLatest() },
                                  fileURL: { [weak self] in self?.dragURL() })
 
         let store = CaptureSettings.autosave ? CaptureStore(folder: CaptureSettings.folder) : nil
@@ -68,7 +69,7 @@ final class CaptureOutput {
         let alert = NSAlert()
         alert.messageText = "Klipp could not save the screenshot"
         alert.informativeText = "\(folder.path)\n\(error.localizedDescription)\n\nThe screenshot is still on the clipboard."
-        NSApp.activate()
+        AppActivation.bringToFront()
         alert.runModal()
     }
 }

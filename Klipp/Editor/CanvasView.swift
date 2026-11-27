@@ -1,0 +1,371 @@
+import AppKit
+import KlippCore
+
+/// Editing surface in image pixel coordinates (origin top-left). The screenshot itself is the
+/// layer contents of the scroll view's background, drawn by the GPU; this view draws only the
+/// annotations and redraws only what changed, so a 5K screenshot stays smooth while dragging.
+@MainActor
+final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
+    var original: CGImage
+    var renderer: AnnotationRenderer
+    var model: EditorModel { didSet { onChange?() } }
+
+    var tool: Tool = .arrow
+    var color: RGBA = RGBA.palette[0]
+    var size: SizeLevel = .medium
+    var penStyle: PenStyle = .smooth
+    var penStrength: Double = PenStyle.defaultStrength
+
+    /// Called after every change to the shapes (for autosave) and to the selection (for the toolbar).
+    var onChange: (() -> Void)?
+    var onSelectionChange: ((Annotation?) -> Void)?
+    var onClose: (() -> Void)?
+
+    private enum Drag {
+        case creating(UUID, start: CGPoint)
+        case moving(UUID, last: CGPoint)
+        case handle(UUID, Handle)
+    }
+    private enum Handle { case arrowStart, arrowEnd, corner(Int) }
+
+    private var drag: Drag?
+    private var textEditor: NSTextView?
+    private var editingTextID: UUID?
+
+    init(original: CGImage, document: AnnotationDocument) {
+        self.original = original
+        self.renderer = AnnotationRenderer(scale: document.scale)
+        self.model = EditorModel(shapes: document.shapes)
+        super.init(frame: CGRect(x: 0, y: 0, width: original.width, height: original.height))
+        wantsLayer = true
+        background.wantsLayer = true
+        background.layer?.contents = original
+        background.layer?.contentsGravity = .resize
+        background.layer?.magnificationFilter = .nearest
+        background.frame = bounds
+        background.autoresizingMask = [.width, .height]
+        container.addSubview(background)
+        container.addSubview(self)
+    }
+
+    /// Scroll view document: the screenshot below (GPU-drawn layer contents) and this view on top.
+    /// A view that implements draw(_:) owns its layer's contents, so the image needs its own view.
+    let container = FlippedView()
+    private let background = NSView()
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var isOpaque: Bool { false }
+
+    func load(original: CGImage, document: AnnotationDocument) {
+        commitText()
+        self.original = original
+        renderer = AnnotationRenderer(scale: document.scale)
+        model = EditorModel(shapes: document.shapes)
+        let size = CGSize(width: original.width, height: original.height)
+        container.setFrameSize(size)
+        setFrameSize(size)
+        background.frame = bounds
+        background.layer?.contents = original
+        selectionChanged()
+        needsDisplay = true
+    }
+
+    var document: AnnotationDocument { AnnotationDocument(scale: Double(renderer.scale), shapes: model.shapes) }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        for a in model.shapes where a.id != editingTextID && renderer.bounds(a).intersects(dirtyRect) {
+            let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
+            renderer.draw(a, original: original, in: ctx, isComplete: !live)
+        }
+        if let selected = model.selected, selected.id != editingTextID { drawSelection(selected, in: ctx) }
+    }
+
+    private var handleSize: CGFloat { 9 / max(enclosingScrollView?.magnification ?? 1, 0.05) }
+
+    private func drawSelection(_ a: Annotation, in ctx: CGContext) {
+        let lw = 1 / max(enclosingScrollView?.magnification ?? 1, 0.05)
+        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setLineWidth(lw)
+        ctx.setLineDash(phase: 0, lengths: [4 * lw, 3 * lw])
+        ctx.stroke(renderer.bounds(a).insetBy(dx: -2 * lw, dy: -2 * lw))
+        ctx.setLineDash(phase: 0, lengths: [])
+        for p in handles(a).map(\.point) {
+            let r = CGRect(x: p.x - handleSize / 2, y: p.y - handleSize / 2, width: handleSize, height: handleSize)
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fillEllipse(in: r)
+            ctx.strokeEllipse(in: r)
+        }
+    }
+
+    private func handles(_ a: Annotation) -> [(handle: Handle, point: CGPoint)] {
+        switch a.kind {
+        case .arrow(let from, let to): return [(.arrowStart, from), (.arrowEnd, to)]
+        case .rectangle(let r), .pixelate(let r):
+            let s = r.standardized
+            return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
+                    (.corner(2), CGPoint(x: s.maxX, y: s.maxY)), (.corner(3), CGPoint(x: s.minX, y: s.maxY))]
+        case .pen, .text: return []
+        }
+    }
+
+    /// Marks the area a shape covers (before and after a change) for redraw.
+    private func invalidate(_ ids: [UUID?], extra: [Annotation] = []) {
+        let pad = handleSize * 2
+        for a in model.shapes.filter({ ids.contains($0.id) }) + extra {
+            setNeedsDisplay(renderer.bounds(a).insetBy(dx: -pad, dy: -pad))
+        }
+    }
+
+    private func change(_ id: UUID, live: Bool, _ edit: (inout Annotation) -> Void) {
+        guard let old = model.shapes.first(where: { $0.id == id }) else { return }
+        if live {
+            model.preview { shapes in if let i = shapes.firstIndex(where: { $0.id == id }) { edit(&shapes[i]) } }
+        } else {
+            model.update(id, edit)
+        }
+        invalidate([id], extra: [old])
+    }
+
+    // MARK: Mouse
+
+    private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let p = point(event)
+        if textEditor != nil { commitText(); return }
+
+        if let selected = model.selected,
+           let h = handles(selected).first(where: { hypot($0.point.x - p.x, $0.point.y - p.y) <= handleSize }) {
+            drag = .handle(selected.id, h.handle)
+            return
+        }
+        if let hit = model.shape(at: p, renderer: renderer) {
+            select(hit.id)
+            if event.clickCount == 2, case .text = hit.kind { beginTextEdit(hit); return }
+            drag = .moving(hit.id, last: p)
+            return
+        }
+        select(nil)
+        let kind: Annotation.Kind
+        switch tool {
+        case .arrow: kind = .arrow(from: p, to: p)
+        case .pen: kind = .pen(points: [p], style: penStyle, strength: penStrength,
+                               penVersion: AnnotationDocument.currentPenVersion)
+        case .rectangle: kind = .rectangle(CGRect(origin: p, size: .zero))
+        case .pixelate: kind = .pixelate(CGRect(origin: p, size: .zero))
+        case .text:
+            let a = Annotation(kind: .text(origin: p, string: ""), color: color, size: size)
+            model.preview { $0.append(a) }
+            beginTextEdit(a)
+            return
+        }
+        let a = Annotation(kind: kind, color: color, size: size)
+        model.preview { $0.append(a) }
+        drag = .creating(a.id, start: p)
+        invalidate([a.id])
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let p = point(event)
+        switch drag {
+        case .creating(let id, let start)?:
+            change(id, live: true) { a in
+                switch a.kind {
+                case .arrow: a.kind = .arrow(from: start, to: p)
+                case .pen(var pts, let s, let k, let v): pts.append(p); a.kind = .pen(points: pts, style: s, strength: k, penVersion: v)
+                case .rectangle: a.kind = .rectangle(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
+                case .pixelate: a.kind = .pixelate(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
+                case .text: break
+                }
+            }
+        case .moving(let id, let last)?:
+            change(id, live: true) { $0 = $0.moved(by: CGVector(dx: p.x - last.x, dy: p.y - last.y)) }
+            drag = .moving(id, last: p)
+        case .handle(let id, let handle)?:
+            change(id, live: true) { a in
+                switch (a.kind, handle) {
+                case (.arrow(_, let to), .arrowStart): a.kind = .arrow(from: p, to: to)
+                case (.arrow(let from, _), .arrowEnd): a.kind = .arrow(from: from, to: p)
+                case (.rectangle(let r), .corner(let i)): a.kind = .rectangle(Self.resize(r, corner: i, to: p))
+                case (.pixelate(let r), .corner(let i)): a.kind = .pixelate(Self.resize(r, corner: i, to: p))
+                default: break
+                }
+            }
+        case nil: break
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { drag = nil }
+        if case .creating(let id, _)? = drag, let a = model.shapes.first(where: { $0.id == id }), isDegenerate(a) {
+            model.cancelLive()
+            invalidate([], extra: [a])
+        }
+        model.endLive()
+        if case .creating(let id, _)? = drag { invalidate([id]) }
+        onChange?()
+    }
+
+    /// A click without a drag must not leave an invisible shape behind (a pen click is a dot, kept).
+    private func isDegenerate(_ a: Annotation) -> Bool {
+        let minSize = 3 * renderer.scale
+        switch a.kind {
+        case .arrow(let f, let t): return hypot(t.x - f.x, t.y - f.y) < minSize
+        case .rectangle(let r), .pixelate(let r): return abs(r.width) < minSize || abs(r.height) < minSize
+        case .pen, .text: return false
+        }
+    }
+
+    private static func resize(_ r: CGRect, corner: Int, to p: CGPoint) -> CGRect {
+        let s = r.standardized
+        let fixed = [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
+                     CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][corner]
+        return CGRect(x: min(fixed.x, p.x), y: min(fixed.y, p.y), width: abs(p.x - fixed.x), height: abs(p.y - fixed.y))
+    }
+
+    // MARK: Selection and style
+
+    private func select(_ id: UUID?) {
+        guard model.selectedID != id else { return }
+        let old = model.selectedID
+        model.selectedID = id
+        invalidate([old, id])
+        selectionChanged()
+    }
+
+    private func selectionChanged() { onSelectionChange?(model.selected) }
+
+    /// Toolbar colour/size: the selected shape changes too.
+    func apply(color: RGBA? = nil, size: SizeLevel? = nil) {
+        if let color { self.color = color }
+        if let size { self.size = size }
+        guard let id = model.selectedID else { return }
+        change(id, live: false) { a in
+            if let color { a.color = color }
+            if let size { a.size = size }
+        }
+        onChange?()
+    }
+
+    func deleteSelection() {
+        guard let a = model.selected else { return }
+        model.delete(a.id)
+        invalidate([], extra: [a])
+        selectionChanged()
+        onChange?()
+    }
+
+    // MARK: Keyboard and menu actions
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: if model.selectedID != nil { select(nil) } else { onClose?() }
+        case 51, 117: deleteSelection()
+        default:
+            let tools: [String: Tool] = ["a": .arrow, "p": .pen, "r": .rectangle, "t": .text, "b": .pixelate]
+            if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               let key = event.charactersIgnoringModifiers?.lowercased(), let t = tools[key] {
+                onToolKey?(t)
+            } else {
+                super.keyDown(with: event)
+            }
+        }
+    }
+
+    var onToolKey: ((Tool) -> Void)?
+
+    @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); onChange?() }
+    @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); onChange?() }
+    @objc func delete(_ sender: Any?) { deleteSelection() }
+    @objc func copy(_ sender: Any?) { onCopy?() }
+    var onCopy: (() -> Void)?
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): return model.canUndo
+        case #selector(redo(_:)): return model.canRedo
+        case #selector(delete(_:)): return model.selectedID != nil
+        default: return true
+        }
+    }
+
+    // MARK: Text editing
+
+    private func beginTextEdit(_ a: Annotation) {
+        guard case .text(let origin, let string) = a.kind else { return }
+        commitText()
+        editingTextID = a.id
+        select(a.id)
+        let font = NSFont.systemFont(ofSize: renderer.fontSize(a), weight: .bold)
+        let tv = NSTextView(frame: CGRect(origin: origin, size: CGSize(width: max(200, renderer.bounds(a).width + 40),
+                                                                         height: renderer.bounds(a).height)))
+        tv.font = font
+        tv.string = string
+        tv.textColor = a.color.isLight ? .black : .white
+        tv.backgroundColor = NSColor(cgColor: a.color.cgColor) ?? .systemRed
+        tv.drawsBackground = true
+        tv.isRichText = false
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.isHorizontallyResizable = true
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.containerSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.delegate = self
+        addSubview(tv)
+        textEditor = tv
+        window?.makeFirstResponder(tv)
+        tv.selectAll(nil)
+        invalidate([a.id])
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            if NSEvent.modifierFlags.contains(.shift) { return false }
+            commitText(); return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            commitText(cancel: true); return true
+        default: return false
+        }
+    }
+
+    func textDidChange(_ notification: Notification) { textEditor?.sizeToFit() }
+
+    /// Ends text editing. A new text is one undo step, or nothing if it ends empty or cancelled;
+    /// an existing text that ends empty is deleted, a cancelled edit changes nothing.
+    func commitText(cancel: Bool = false) {
+        guard let tv = textEditor, let id = editingTextID else { return }
+        textEditor = nil
+        editingTextID = nil
+        tv.removeFromSuperview()
+        let text = tv.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let setText: (inout Annotation) -> Void = { a in
+            if case .text(let o, _) = a.kind { a.kind = .text(origin: o, string: text) }
+        }
+        if model.isLive {
+            if cancel || text.isEmpty {
+                model.cancelLive()
+            } else {
+                model.preview { shapes in if let i = shapes.firstIndex(where: { $0.id == id }) { setText(&shapes[i]) } }
+                model.endLive()
+            }
+        } else if !cancel {
+            if text.isEmpty { model.delete(id) } else { model.update(id, setText) }
+        }
+        needsDisplay = true
+        window?.makeFirstResponder(self)
+        selectionChanged()
+        onChange?()
+    }
+}
+
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}

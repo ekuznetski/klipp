@@ -1,0 +1,123 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import KlippCore
+
+struct AnnotationTests {
+    private let renderer = AnnotationRenderer(scale: 2)
+    private let red = RGBA(1, 0, 0)
+
+    private func blank(_ w: Int = 200, _ h: Int = 120, gray: CGFloat = 0.5) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        ctx.setFillColor(CGColor(gray: gray, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()!
+    }
+
+    /// RGB of a pixel, (x, y) with y measured from the top.
+    private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (r: Int, g: Int, b: Int) {
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        return (Int(p[0]), Int(p[1]), Int(p[2]))
+    }
+
+    @Test func flattenKeepsSizeAndDrawsRectangleOutlineAtTheRightPlace() {
+        let rect = Annotation(kind: .rectangle(CGRect(x: 20, y: 10, width: 100, height: 60)), color: red, size: .medium)
+        let out = renderer.flatten([rect], original: blank())!
+        #expect(out.width == 200 && out.height == 120)
+        #expect(pixel(out, 70, 10).r > 200 && pixel(out, 70, 10).g < 60, "top edge, measured from the top")
+        #expect(pixel(out, 70, 40) == pixel(blank(), 70, 40), "inside stays untouched")
+    }
+
+    @Test func roundedCornersLeaveTheCornerPixelEmpty() {
+        let rect = Annotation(kind: .rectangle(CGRect(x: 20, y: 20, width: 100, height: 60)), color: red, size: .small)
+        let out = renderer.flatten([rect], original: blank())!
+        #expect(pixel(out, 20, 20).r < 200, "corner is rounded off")
+        #expect(pixel(out, 70, 20).r > 200)
+    }
+
+    @Test func textHasASolidBackgroundAndContrastingInk() {
+        let text = Annotation(kind: .text(origin: CGPoint(x: 20, y: 20), string: "Hi"), color: red, size: .medium)
+        let frame = renderer.bounds(text)
+        let out = renderer.flatten([text], original: blank())!
+        let corner = pixel(out, Int(frame.minX) + 2, Int(frame.minY) + 2)
+        #expect(corner.r > 200 && corner.g < 60, "background pill in the annotation colour")
+        var white = 0
+        for x in Int(frame.minX)..<Int(frame.maxX) { if pixel(out, x, Int(frame.midY)).g > 200 { white += 1 } }
+        #expect(white > 3, "white glyphs on a dark background")
+    }
+
+    @Test func pixelateMakesUniformBlocksFromTheOriginal() {
+        let ctx = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        for x in 0..<64 { ctx.setFillColor(CGColor(gray: x % 2 == 0 ? 0 : 1, alpha: 1)); ctx.fill(CGRect(x: x, y: 0, width: 1, height: 64)) }
+        let stripes = ctx.makeImage()!
+        let px = Annotation(kind: .pixelate(CGRect(x: 0, y: 0, width: 64, height: 64)), color: red, size: .medium)
+        let out = renderer.flatten([px], original: stripes)!
+        #expect(pixel(out, 0, 0) == pixel(out, 15, 15), "one 16-pixel block (8 pt at 2x) is one colour")
+        #expect(pixel(out, 0, 0).r > 40 && pixel(out, 0, 0).r < 215, "stripes averaged, not kept")
+    }
+
+    @Test func hitTestPicksOutlinesNotTheInsideOfHollowShapes() {
+        let rect = Annotation(kind: .rectangle(CGRect(x: 20, y: 20, width: 100, height: 60)), color: red, size: .medium)
+        #expect(renderer.hitTest(rect, at: CGPoint(x: 70, y: 21)))
+        #expect(!renderer.hitTest(rect, at: CGPoint(x: 70, y: 50)))
+        let arrow = Annotation(kind: .arrow(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 100, y: 0)), color: red, size: .small)
+        #expect(renderer.hitTest(arrow, at: CGPoint(x: 50, y: 5)))
+        #expect(!renderer.hitTest(arrow, at: CGPoint(x: 50, y: 40)))
+    }
+
+    @Test func documentRoundTripsAndReadsTheEmptyFileFromCapture() throws {
+        let doc = AnnotationDocument(scale: 2, shapes: [
+            Annotation(kind: .pen(points: [CGPoint(x: 1, y: 2), CGPoint(x: 3, y: 4)], style: .ink, strength: 0.3,
+                                  penVersion: AnnotationDocument.currentPenVersion), color: red, size: .large),
+            Annotation(kind: .text(origin: CGPoint(x: 5, y: 6), string: "a\nb"), color: RGBA(1, 1, 1), size: .small),
+        ])
+        #expect(try AnnotationDocument.decode(doc.encoded(), fallbackScale: 1) == doc)
+        let fromCapture = try AnnotationDocument.decode(CaptureStore.emptyAnnotations, fallbackScale: 2)
+        #expect(fromCapture.scale == 2 && fromCapture.shapes.isEmpty)
+    }
+
+    @Test func liveDragUndoesAsOneStepAndRedoRestores() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        model.commit { $0.append(a) }
+        for i in 1...5 { model.preview { $0[0] = a.moved(by: CGVector(dx: CGFloat(i), dy: 0)) } }
+        model.endLive()
+        #expect(model.shapes[0] == a.moved(by: CGVector(dx: 5, dy: 0)))
+        model.undo()
+        #expect(model.shapes == [a])
+        model.undo()
+        #expect(model.shapes.isEmpty)
+        model.redo(); model.redo()
+        #expect(model.shapes[0] == a.moved(by: CGVector(dx: 5, dy: 0)))
+        #expect(!model.canRedo)
+    }
+
+    @Test func newEditClearsRedoAndDeleteClearsSelection() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        model.commit { $0.append(a) }
+        model.selectedID = a.id
+        model.delete(a.id)
+        #expect(model.selectedID == nil && model.shapes.isEmpty)
+        model.undo()
+        model.commit { $0.append(a.moved(by: CGVector(dx: 1, dy: 1))) }
+        #expect(!model.canRedo)
+    }
+
+    @Test func cancelLiveLeavesNoTrace() {
+        var model = EditorModel()
+        let a = Annotation(kind: .text(origin: .zero, string: ""), color: red, size: .small)
+        model.preview { $0.append(a) }
+        model.selectedID = a.id
+        model.cancelLive()
+        #expect(model.shapes.isEmpty && !model.canUndo && model.selectedID == nil)
+    }
+}

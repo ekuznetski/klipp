@@ -1,0 +1,210 @@
+import CoreGraphics
+import CoreText
+import Foundation
+
+/// Draws annotations and answers geometry questions about them. Contexts are in image pixels with
+/// the origin at the top-left (y down): the canvas view is flipped and `flatten` sets this up.
+public struct AnnotationRenderer: Sendable {
+    public let scale: CGFloat
+
+    public init(scale: Double) { self.scale = CGFloat(scale) }
+
+    // MARK: Metrics (pixels)
+
+    public func lineWidth(_ a: Annotation) -> CGFloat { a.size.lineWidth * scale }
+    public func fontSize(_ a: Annotation) -> CGFloat { a.size.fontSize * scale }
+    var cornerRadius: CGFloat { 4 * scale }
+    var textPadding: CGFloat { 4 * scale }
+    var pixelBlock: CGFloat { 8 * scale }
+
+    // MARK: Drawing
+
+    public func draw(_ shapes: [Annotation], original: CGImage, in ctx: CGContext) {
+        for a in shapes { draw(a, original: original, in: ctx) }
+    }
+
+    public func draw(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool = true) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        let w = lineWidth(a)
+        switch a.kind {
+        case .arrow(let from, let to):
+            let (line, head) = arrowPaths(from: from, to: to, width: w)
+            ctx.setStrokeColor(a.color.cgColor)
+            ctx.setLineWidth(w)
+            ctx.setLineCap(.round)
+            ctx.addPath(line)
+            ctx.strokePath()
+            ctx.setFillColor(a.color.cgColor)
+            ctx.addPath(head)
+            ctx.fillPath()
+        case .pen(let points, let style, let strength, _):
+            PenRenderer.draw(points, style: style, strength: strength, width: w, color: a.color.cgColor,
+                             isComplete: isComplete, in: ctx)
+        case .rectangle(let r):
+            let rect = r.standardized
+            ctx.setStrokeColor(a.color.cgColor)
+            ctx.setLineWidth(w)
+            ctx.setLineJoin(.round)
+            let radius = min(cornerRadius + w / 2, rect.width / 2, rect.height / 2)
+            ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            ctx.strokePath()
+        case .text(let origin, let string):
+            let layout = textLayout(string, origin: origin, fontSize: fontSize(a))
+            let pill = layout.frame.insetBy(dx: -textPadding, dy: -textPadding / 2)
+            ctx.setFillColor(a.color.cgColor)
+            ctx.addPath(CGPath(roundedRect: pill, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+            ctx.fillPath()
+            let ink = a.color.isLight ? RGBA(0, 0, 0) : RGBA(1, 1, 1)
+            drawLines(layout, color: ink.cgColor, in: ctx)
+        case .pixelate(let r):
+            drawPixelated(original, rect: r.standardized.integral, in: ctx)
+        }
+    }
+
+    /// The image with all annotations burned in, at the original's pixel size.
+    public func flatten(_ shapes: [Annotation], original: CGImage) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: original.width, height: original.height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: original.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        let h = CGFloat(original.height)
+        ctx.draw(original, in: CGRect(x: 0, y: 0, width: CGFloat(original.width), height: h))
+        ctx.translateBy(x: 0, y: h)
+        ctx.scaleBy(x: 1, y: -1)
+        draw(shapes, original: original, in: ctx)
+        return ctx.makeImage()
+    }
+
+    // MARK: Geometry
+
+    func arrowPaths(from: CGPoint, to: CGPoint, width: CGFloat) -> (line: CGPath, head: CGPath) {
+        let length = hypot(to.x - from.x, to.y - from.y)
+        let headLength = min(max(14 * scale, width * 5), max(4 * scale, length * 0.45))
+        let angle = atan2(to.y - from.y, to.x - from.x)
+        let spread: CGFloat = .pi / 6
+        let p1 = CGPoint(x: to.x - headLength * cos(angle - spread), y: to.y - headLength * sin(angle - spread))
+        let p2 = CGPoint(x: to.x - headLength * cos(angle + spread), y: to.y - headLength * sin(angle + spread))
+        let base = CGPoint(x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2)
+        let line = CGMutablePath()
+        line.move(to: from)
+        line.addLine(to: base)
+        let head = CGMutablePath()
+        head.addLines(between: [to, p1, p2])
+        head.closeSubpath()
+        return (line, head)
+    }
+
+    /// Area the annotation covers, used for selection outlines and redraw.
+    public func bounds(_ a: Annotation) -> CGRect {
+        let w = lineWidth(a)
+        switch a.kind {
+        case .arrow(let from, let to):
+            let (line, head) = arrowPaths(from: from, to: to, width: w)
+            return line.boundingBox.union(head.boundingBox).insetBy(dx: -w, dy: -w)
+        case .pen(let points, let style, let strength, _):
+            return PenRenderer.path(points, style: style, strength: strength, width: w, isComplete: true).0
+                .boundingBox.insetBy(dx: -w, dy: -w)
+        case .rectangle(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
+        case .text(let origin, let string):
+            return textLayout(string, origin: origin, fontSize: fontSize(a)).frame.insetBy(dx: -textPadding, dy: -textPadding / 2)
+        case .pixelate(let r): return r.standardized
+        }
+    }
+
+    /// Whether a click at `p` (pixels) picks this annotation. Hollow shapes are picked on their
+    /// outline, so a new rectangle can be drawn inside an existing one.
+    public func hitTest(_ a: Annotation, at p: CGPoint) -> Bool {
+        let tolerance = max(6 * scale, lineWidth(a))
+        switch a.kind {
+        case .arrow(let from, let to):
+            return Self.distance(p, toSegment: from, to) <= tolerance
+        case .pen(let points, _, _, _):
+            if points.count == 1 { return hypot(p.x - points[0].x, p.y - points[0].y) <= tolerance }
+            return zip(points, points.dropFirst()).contains { Self.distance(p, toSegment: $0, $1) <= tolerance }
+        case .rectangle(let r):
+            let rect = r.standardized
+            return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
+                && !rect.insetBy(dx: tolerance, dy: tolerance).contains(p)
+        case .text, .pixelate:
+            return bounds(a).contains(p)
+        }
+    }
+
+    // MARK: Text
+
+    public struct TextLayout {
+        public let lines: [CTLine]
+        public let frame: CGRect
+        let ascent: CGFloat
+        let lineHeight: CGFloat
+    }
+
+    public func textLayout(_ string: String, origin: CGPoint, fontSize: CGFloat) -> TextLayout {
+        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), leading = CTFontGetLeading(font)
+        let lineHeight = (ascent + descent + leading).rounded(.up)
+        let text = string.isEmpty ? " " : string
+        let lines = text.components(separatedBy: "\n").map { line -> CTLine in
+            let attributed = NSAttributedString(string: line.isEmpty ? " " : line, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+            ])
+            return CTLineCreateWithAttributedString(attributed)
+        }
+        let width = lines.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0
+        let frame = CGRect(x: origin.x, y: origin.y, width: CGFloat(width).rounded(.up),
+                           height: lineHeight * CGFloat(lines.count))
+        return TextLayout(lines: lines, frame: frame, ascent: ascent, lineHeight: lineHeight)
+    }
+
+    private func drawLines(_ layout: TextLayout, color: CGColor, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setFillColor(color)
+        // The context is y-down; CoreText draws y-up glyphs, so flip each line around its baseline.
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        for (i, line) in layout.lines.enumerated() {
+            ctx.textPosition = CGPoint(x: layout.frame.minX,
+                                       y: layout.frame.minY + layout.ascent + layout.lineHeight * CGFloat(i))
+            CTLineDraw(line, ctx)
+        }
+        ctx.restoreGState()
+    }
+
+    // MARK: Pixelate
+
+    /// Block-averaged copy of the original under `rect`: the area is shrunk so each block becomes one
+    /// pixel, then drawn back without interpolation. Always read from the original, never from other
+    /// annotations, so the result is the same however often it is redrawn.
+    private func drawPixelated(_ original: CGImage, rect: CGRect, in ctx: CGContext) {
+        let bounds = CGRect(x: 0, y: 0, width: original.width, height: original.height)
+        let r = rect.intersection(bounds)
+        guard r.width >= 1, r.height >= 1, let crop = original.cropping(to: r) else { return }
+        let w = max(1, Int((r.width / pixelBlock).rounded(.up))), h = max(1, Int((r.height / pixelBlock).rounded(.up)))
+        guard let small = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        small.interpolationQuality = .medium
+        small.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let tiny = small.makeImage() else { return }
+        ctx.saveGState()
+        ctx.interpolationQuality = .none
+        ctx.clip(to: r)
+        // y-down context: flip locally so the image is not drawn upside down.
+        ctx.translateBy(x: 0, y: r.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(tiny, in: CGRect(x: r.minX, y: 0, width: CGFloat(w) * pixelBlock, height: CGFloat(h) * pixelBlock)
+            .offsetBy(dx: 0, dy: r.height - CGFloat(h) * pixelBlock))
+        ctx.restoreGState()
+    }
+
+    static func distance(_ p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len2 = dx * dx + dy * dy
+        guard len2 > 0 else { return hypot(p.x - a.x, p.y - a.y) }
+        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
+        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+}

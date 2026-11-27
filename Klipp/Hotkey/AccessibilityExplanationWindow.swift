@@ -16,7 +16,7 @@ final class AccessibilityExplanationWindow {
             w.center()
             window = w
         }
-        NSApp.activate()
+        AppActivation.bringToFront()
         window?.makeKeyAndOrderFront(nil)
     }
 

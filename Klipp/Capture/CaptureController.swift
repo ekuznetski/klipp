@@ -110,7 +110,7 @@ final class CaptureController {
         let alert = NSAlert()
         alert.messageText = "Klipp could not capture the screen"
         alert.informativeText = error.localizedDescription
-        NSApp.activate()
+        AppActivation.bringToFront()
         alert.runModal()
     }
 
@@ -146,7 +146,7 @@ enum CapturePermission {
             alert.addButton(withTitle: "Continue")
             alert.addButton(withTitle: "Cancel")
         }
-        NSApp.activate()
+        AppActivation.bringToFront()
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return false }
         if asked {

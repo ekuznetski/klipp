@@ -12,6 +12,7 @@ final class PreviewPanel: NSPanel {
     private static let visibleSeconds: TimeInterval = 5
 
     private init() {
+        // Non-activating, so dragging the preview into another app does not take focus from it.
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]

@@ -18,11 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
         menu.addItem(withTitle: "Capture", action: #selector(startCapture), keyEquivalent: "")
+        menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "")
         menu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Klipp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
+        MainMenu.install()
         HotkeyController.shared.start(onCapture: { [weak self] in self?.capture.start() })
     }
 
@@ -31,5 +33,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { self.capture.start() }
     }
 
-    @objc private func openSettings() { SettingsWindowController.shared.show() }
+    @objc private func openKlipp() { EditorWindowController.shared.openLatest() }
+    @objc func openSettings() { SettingsWindowController.shared.show() }
 }

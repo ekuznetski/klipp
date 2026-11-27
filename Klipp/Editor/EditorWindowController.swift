@@ -1,0 +1,258 @@
+import AppKit
+import ImageIO
+import KlippCore
+
+/// The editor window: history strip on the left, canvas with zoom on the right, toolbar on top.
+/// Edits save themselves (annotations and the flattened PNG) shortly after each change.
+@MainActor
+final class EditorWindowController: NSObject, NSWindowDelegate {
+    static let shared = EditorWindowController()
+
+    private var window: NSWindow?
+    private var canvas: CanvasView?
+    private var scrollView: NSScrollView?
+    private var toolbar: EditorToolbar?
+    private var history: HistorySidebar?
+
+    /// What is open: a saved capture, or the in-memory latest capture when autosave is off.
+    private var record: CaptureRecord?
+    private var saveWork: DispatchWorkItem?
+    private var dirty = false
+
+    // MARK: Opening
+
+    /// Opens the latest capture: the in-memory one if it has not been saved, else the newest in history.
+    func openLatest() {
+        if let latest = CaptureOutput.shared.latest {
+            if let record = latest.record { open(record) } else { openUnsaved(latest.image, scale: latest.scale) }
+        } else if let newest = store.list().first {
+            open(newest)
+        } else {
+            showWindow()
+        }
+    }
+
+    func open(_ record: CaptureRecord) {
+        flushSave()
+        guard let original = Self.loadImage(record.originalURL) else { return }
+        let scale = Self.scale(of: record.originalURL)
+        let data = (try? Data(contentsOf: record.annotationsURL)) ?? CaptureStore.emptyAnnotations
+        let document = (try? AnnotationDocument.decode(data, fallbackScale: scale)) ?? AnnotationDocument(scale: scale)
+        self.record = record
+        show(original: original, document: document)
+        history?.select(record)
+    }
+
+    func openUnsaved(_ image: CGImage, scale: CGFloat) {
+        flushSave()
+        record = nil
+        show(original: image, document: AnnotationDocument(scale: Double(scale)))
+        history?.select(nil)
+    }
+
+    private var store: CaptureStore { CaptureStore(folder: CaptureSettings.folder) }
+
+    private func show(original: CGImage, document: AnnotationDocument) {
+        showWindow()
+        guard let canvas, let scrollView else { return }
+        canvas.load(original: original, document: document)
+        dirty = false
+        window?.contentView?.layoutSubtreeIfNeeded()
+        fit()
+        window?.makeFirstResponder(canvas)
+        scrollView.needsLayout = true
+    }
+
+    private func showWindow() {
+        if window == nil { build() }
+        history?.reload()
+        AppActivation.bringToFront()
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Building
+
+    private func build() {
+        let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let frame = screen.insetBy(dx: screen.width * 0.1, dy: screen.height * 0.08)
+        let w = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                         backing: .buffered, defer: false)
+        w.title = "Klipp"
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.setFrame(frame, display: false)
+
+        let blank = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!.makeImage()!
+        let canvas = CanvasView(original: blank, document: AnnotationDocument(scale: 2))
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 0.05
+        scroll.maxMagnification = 16
+        scroll.backgroundColor = NSColor(white: 0.12, alpha: 1)
+        scroll.contentView = CenteringClipView()
+        scroll.documentView = canvas.container
+
+        let toolbar = EditorToolbar()
+        let history = HistorySidebar()
+        history.onSelect = { [weak self] record in self?.open(record) }
+        history.onDelete = { [weak self] record in self?.trash(record) }
+
+        toolbar.onTool = { [weak canvas] t in canvas?.tool = t }
+        toolbar.onColor = { [weak canvas] c in canvas?.apply(color: c) }
+        toolbar.onSize = { [weak canvas] s in canvas?.apply(size: s) }
+        toolbar.onPenStyle = { [weak canvas] s in canvas?.penStyle = s }
+        toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }
+        toolbar.onCopy = { [weak self] in self?.copyFlattened() }
+        canvas.onToolKey = { [weak toolbar, weak canvas] t in toolbar?.selectTool(t); canvas?.tool = t }
+        canvas.onChange = { [weak self] in self?.scheduleSave() }
+        canvas.onSelectionChange = { [weak toolbar] a in if let a { toolbar?.show(color: a.color, size: a.size) } }
+        canvas.onCopy = { [weak self] in self?.copyFlattened() }
+        canvas.onClose = { [weak w] in w?.performClose(nil) }
+
+        let right = NSStackView(views: [toolbar, scroll])
+        right.orientation = .vertical
+        right.spacing = 0
+        right.setHuggingPriority(.defaultLow, for: .horizontal)
+        let split = NSStackView(views: [history, right])
+        split.orientation = .horizontal
+        split.spacing = 0
+        split.alignment = .top
+        history.widthAnchor.constraint(equalToConstant: 168).isActive = true
+        history.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
+        right.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
+        toolbar.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+        scroll.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+        w.contentView = split
+
+        window = w
+        self.canvas = canvas
+        scrollView = scroll
+        self.toolbar = toolbar
+        self.history = history
+    }
+
+    // MARK: Zoom (menu actions reach here through the responder chain via the window delegate)
+
+    func fit() {
+        guard let scrollView, let canvas else { return }
+        let available = scrollView.contentView.frame.size
+        let size = canvas.frame.size
+        guard size.width > 0, size.height > 0, available.width > 0 else { return }
+        let m = min(1 / (window?.backingScaleFactor ?? 2), (available.width - 40) / size.width, (available.height - 40) / size.height)
+        scrollView.magnification = max(scrollView.minMagnification, m)
+    }
+
+    func actualSize() { scrollView?.magnification = 1 / (window?.backingScaleFactor ?? 2) }
+    func zoom(by factor: CGFloat) { if let s = scrollView { s.magnification *= factor } }
+
+    // MARK: Saving
+
+    private func scheduleSave() {
+        dirty = true
+        // Edits of a saved capture always save themselves; an unsaved one waits for Cmd+S.
+        guard record != nil else { return }
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flushSave() } }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Writes annotations and the flattened PNG for the open saved capture, off the main thread.
+    func flushSave() {
+        saveWork?.cancel()
+        saveWork = nil
+        guard dirty, let record, let canvas else { return }
+        dirty = false
+        let document = canvas.document
+        let original = canvas.original
+        let renderer = canvas.renderer
+        let scale = CGFloat(document.scale)
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? document.encoded(),
+                  let flat = renderer.flatten(document.shapes, original: original),
+                  let png = Self.png(flat, scale: scale) else { return }
+            try? data.write(to: record.annotationsURL, options: .atomic)
+            try? png.write(to: record.pngURL, options: .atomic)
+            DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.history?.refreshThumbnail(record) } }
+        }
+    }
+
+    /// Cmd+S when autosave is off: puts the unsaved capture, with its annotations, into history.
+    func saveUnsaved() {
+        guard record == nil, let canvas else { return }
+        let document = canvas.document
+        guard let png = Self.png(canvas.original, scale: CGFloat(document.scale)),
+              let saved = try? store.save(png: png, date: Date()) else { return }
+        record = saved
+        dirty = true
+        flushSave()
+        history?.reload()
+        history?.select(saved)
+    }
+
+    private func copyFlattened() {
+        guard let canvas else { return }
+        canvas.commitText()
+        let scale = canvas.renderer.scale
+        guard let flat = canvas.renderer.flatten(canvas.model.shapes, original: canvas.original),
+              let png = Self.png(flat, scale: scale) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(png, forType: .png)
+    }
+
+    private func trash(_ deleted: CaptureRecord) {
+        if deleted == record { record = nil; dirty = false }
+        let fm = FileManager.default
+        try? fm.trashItem(at: deleted.pngURL, resultingItemURL: nil)
+        try? fm.trashItem(at: deleted.originalURL.deletingLastPathComponent(), resultingItemURL: nil)
+        history?.reload()
+        if record == nil, let next = store.list().first { open(next) }
+    }
+
+    @objc func zoomIn(_ sender: Any?) { zoom(by: 1.25) }
+    @objc func zoomOut(_ sender: Any?) { zoom(by: 0.8) }
+    @objc func zoomToActualSize(_ sender: Any?) { actualSize() }
+    @objc func zoomToFit(_ sender: Any?) { fit() }
+    @objc func saveDocument(_ sender: Any?) { saveUnsaved() }
+
+    func windowWillClose(_ notification: Notification) {
+        canvas?.commitText()
+        flushSave()
+    }
+
+    // MARK: Files
+
+    nonisolated static func png(_ image: CGImage, scale: CGFloat) -> Data? {
+        let rep = NSBitmapImageRep(cgImage: image)
+        rep.size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    private static func loadImage(_ url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    /// Pixels per point from the PNG's resolution (144 dpi = 2x); 2 if the file does not say.
+    private static func scale(of url: URL) -> Double {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let dpi = props[kCGImagePropertyDPIWidth] as? Double, dpi > 0 else { return 2 }
+        return max(1, (dpi / 72).rounded())
+    }
+}
+
+/// Keeps a smaller-than-window document centred instead of pinned to the top-left.
+private final class CenteringClipView: NSClipView {
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposed)
+        guard let doc = documentView else { return rect }
+        if rect.width > doc.frame.width { rect.origin.x = (doc.frame.width - rect.width) / 2 }
+        if rect.height > doc.frame.height { rect.origin.y = (doc.frame.height - rect.height) / 2 }
+        return rect
+    }
+}
