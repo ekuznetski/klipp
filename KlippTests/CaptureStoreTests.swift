@@ -40,4 +40,44 @@ struct CaptureStoreTests {
         #expect(!FileManager.default.fileExists(atPath: first.pngURL.path))
         #expect(store.list().map(\.name) == [second.name])
     }
+
+    @Test func concurrentSavesNeverShareAName() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureStore(folder: folder)
+        let date = self.date
+        let records = try await withThrowingTaskGroup(of: (CaptureRecord, Data).self) { group in
+            for i in 0..<8 {
+                group.addTask {
+                    let png = Data([UInt8(i)])
+                    return (try store.save(png: png, date: date), png)
+                }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(Set(records.map(\.0.name)).count == 8)
+        for (r, png) in records {
+            #expect(try Data(contentsOf: r.pngURL) == png)
+            #expect(try Data(contentsOf: r.originalURL) == png)
+        }
+    }
+
+    @Test func listOrdersByCaptureTimeAndNumericSuffixAndSkipsJunk() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureStore(folder: folder)
+        let saved = try (0..<11).map { _ in try store.save(png: Data([1]), date: date) }
+        let later = try store.save(png: Data([2]), date: date.addingTimeInterval(60))
+        try Data().write(to: folder.appendingPathComponent(".klipp/.DS_Store"))
+        let listed = store.list().map(\.name)
+        #expect(listed.first == later.name)
+        #expect(listed[1] == saved.last!.name)  // " 11" sorts above " 2"
+        #expect(listed.count == 12)
+    }
+
+    @Test func parseReadsDateAndCounter() {
+        #expect(CaptureStore.parse("Klipp 2026-11-18 05.46.40 12", timeZone: utc)?.index == 12)
+        #expect(CaptureStore.parse("Klipp 2026-11-18 05.46.40", timeZone: utc)?.date == date)
+        #expect(CaptureStore.parse("Holiday photo") == nil)
+    }
 }

@@ -1,5 +1,4 @@
 import AppKit
-import KlippCore
 
 /// Thumbnail shown next to the cursor after a capture. Stays ~5 s, longer while hovered.
 /// Click opens the editor, drag drops the PNG file, the close button dismisses it.
@@ -45,7 +44,8 @@ final class PreviewPanel: NSPanel {
         origin.y = min(max(origin.y, area.minY), area.maxY - size.height)
         setFrame(CGRect(origin: origin, size: size), display: true)
         orderFrontRegardless()
-        scheduleHide()
+        // A preview that appears under a resting cursor gets no mouseEntered: treat it as hovered.
+        if frame.contains(NSEvent.mouseLocation) { hideTimer?.invalidate() } else { scheduleHide() }
     }
 
     func dismiss() {
@@ -109,6 +109,7 @@ private final class PreviewView: NSView, NSDraggingSource {
     func clear() {
         image = nil
         imageLayer.contents = nil
+        closeButton.isHidden = true
         onOpen = nil
         fileURL = nil
     }
@@ -137,7 +138,7 @@ private final class PreviewView: NSView, NSDraggingSource {
         guard let start = mouseDownPoint, let image,
               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 4 else { return }
         mouseDownPoint = nil
-        guard let url = fileURL?() ?? Self.writeTemporary(image) else { return }
+        guard let url = fileURL?() else { return }
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
         item.setDraggingFrame(bounds, contents: NSImage(cgImage: image, size: bounds.size))
         beginDraggingSession(with: [item], event: event, source: self)
@@ -154,15 +155,5 @@ private final class PreviewView: NSView, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         if operation != [] { onClose?() }
-    }
-
-    /// When autosave is off (or saving has not finished yet), dragging still needs a real file.
-    private static func writeTemporary(_ image: CGImage) -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Klipp", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("\(CaptureStore.name(for: Date()) { _ in false }).png")
-        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
-              (try? png.write(to: url)) != nil else { return nil }
-        return url
     }
 }

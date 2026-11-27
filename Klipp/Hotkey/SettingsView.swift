@@ -71,6 +71,8 @@ struct SettingsView: View {
                     Button("Show") { NSWorkspace.shared.open(folder) }
                 }
             }
+            Text("Changing the folder does not move screenshots already saved.")
+                .font(.caption).foregroundStyle(.secondary)
             if !autosave {
                 Text("Screenshots go to the clipboard only. The latest one can still be edited and saved by hand.")
                     .font(.caption).foregroundStyle(.secondary)
