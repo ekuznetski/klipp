@@ -167,13 +167,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scroll.minMagnification = 0.05
         scroll.maxMagnification = 16
         scroll.backgroundColor = NSColor(white: 0.12, alpha: 1)
-        scroll.contentView = CenteringClipView()
+        scroll.contentView = FreeClipView()
         scroll.documentView = canvas.container
-        // A resized window shows more or less around the screenshot; the canvas keeps covering it.
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll.contentView,
-                                               queue: .main) { [weak canvas] _ in
-            MainActor.assumeIsolated { canvas?.viewportChanged() }
-        }
         NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
                                                queue: .main) { [weak canvas] _ in
             MainActor.assumeIsolated {
@@ -593,13 +588,8 @@ private final class ZoomingScrollView: NSScrollView {
     }
 }
 
-/// Keeps a smaller-than-window document centred instead of pinned to the top-left.
-private final class CenteringClipView: NSClipView {
-    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
-        var rect = super.constrainBoundsRect(proposed)
-        guard let doc = documentView else { return rect }
-        if rect.width > doc.frame.width { rect.origin.x = (doc.frame.width - rect.width) / 2 }
-        if rect.height > doc.frame.height { rect.origin.y = (doc.frame.height - rect.height) / 2 }
-        return rect
-    }
+/// A free view onto the canvas, as in Figma: the image can be moved and zoomed anywhere, even
+/// past the document's edges; nothing pulls it back to the centre mid-zoom. Opening and Fit centre it.
+private final class FreeClipView: NSClipView {
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect { proposed }
 }

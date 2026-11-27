@@ -101,8 +101,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var imageRect: CGRect { CGRect(x: 0, y: 0, width: original.width, height: original.height) }
     /// Fill of the canvas past the screenshot, computed once per screenshot when first needed.
     private var edgeColor: CGColor?
-    /// Room around the canvas, in points at actual size, where a shape can be started.
-    private static let workMargin: CGFloat = 240
+    /// Room around the canvas, in points at actual size, where a shape can be started and the view moved.
+    private static let workMargin: CGFloat = 3000
 
     /// The canvas in the scroll view's document, for fitting and centring.
     var canvasFrameInContainer: CGRect { convert(canvasRect, to: container) }
@@ -113,34 +113,25 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// window, so a shape can be started anywhere around the screenshot; AppKit backs only the
     /// visible part, so the size costs no memory. The screenshot stays where it is on screen
     /// while the canvas changes.
-    /// `recenter`: an image that fits the window is centred in it (after edits, zooms, resizes).
-    /// While a shape is being dragged it stays put instead, or it would move from under the mouse.
-    private func layoutCanvas(recenter: Bool = true) {
+    /// The canvas view is the canvas plus a wide fixed margin, so a shape can start anywhere around
+    /// the image and the view can be moved and zoomed freely (as in Figma) without the document
+    /// changing under it; it changes only when shapes enlarge or shrink the canvas. AppKit backs
+    /// only the visible part, so the size costs no memory.
+    private func layoutCanvas() {
+        // Moving the view below posts bounds changes; never nest.
+        guard !isLayingOut else { return }
+        isLayingOut = true
+        defer { isLayingOut = false }
         let canvas = renderer.canvasRect(imageSize: imageRect.size, shapes: model.shapes, bounds: cachedBounds)
         let clip = canvasRect.isNull ? nil : enclosingScrollView?.contentView
         let margin = Self.workMargin * renderer.scale
-        var work: CGRect
-        var fits = (x: false, y: false)
-        if let clip {
-            // Covers what the window shows, so a shape can start anywhere in it. The margin past the
-            // canvas is added only along an axis where the canvas does not fit: a fitted image
-            // scrolls nowhere, a zoomed one scrolls to its edges plus room for a caption outside.
-            let visible = convert(clip.bounds, from: clip)
-            work = canvas.union(visible)
-            fits = (canvas.width <= visible.width, canvas.height <= visible.height)
-            if !fits.x { work = work.insetBy(dx: -margin, dy: 0) }
-            if !fits.y { work = work.insetBy(dx: 0, dy: -margin) }
-            if recenter {
-                // Exactly the window along a fitting axis, with the canvas in its middle.
-                if fits.x { work.origin.x = canvas.midX - visible.width / 2; work.size.width = visible.width }
-                if fits.y { work.origin.y = canvas.midY - visible.height / 2; work.size.height = visible.height }
-            }
-        } else {
-            work = canvas.insetBy(dx: -margin, dy: -margin)
-        }
+        var work = canvas.insetBy(dx: -margin, dy: -margin)
         work = work.integral
-        guard canvas != canvasRect || work != bounds else { return }
-        Log.editor.info("layout canvas=\(String(describing: canvas.integral), privacy: .public) work=\(String(describing: work), privacy: .public) recenter=\(recenter, privacy: .public) fits=\(fits.x, privacy: .public),\(fits.y, privacy: .public) zoom=\(self.enclosingScrollView?.magnification ?? 0, privacy: .public)")
+        // Rounding can move the area by a pixel back and forth; that is not a change.
+        let same = abs(work.minX - bounds.minX) <= 1 && abs(work.minY - bounds.minY) <= 1
+            && abs(work.width - bounds.width) <= 1 && abs(work.height - bounds.height) <= 1
+        guard canvas != canvasRect || !same else { return }
+        Log.editor.info("layout canvas=\(String(describing: canvas.integral), privacy: .public) work=\(String(describing: work), privacy: .public) zoom=\(self.enclosingScrollView?.magnification ?? 0, privacy: .public)")
         let before = clip.map { convert(CGPoint.zero, to: $0) }
         canvasRect = canvas
         let s = renderer.scale
@@ -165,30 +156,26 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         setBoundsSize(work.size)
         setBoundsOrigin(work.origin)
         if let clip, let before {
-            // Keep the image where it was on screen, except along an axis being centred: there the
-            // document is exactly the window, so it starts at the window's edge.
+            // Keep the image where it was on screen.
             let after = convert(CGPoint.zero, to: clip)
-            var origin = CGPoint(x: clip.bounds.minX + after.x - before.x, y: clip.bounds.minY + after.y - before.y)
-            if recenter, fits.x { origin.x = 0 }
-            if recenter, fits.y { origin.y = 0 }
-            clip.scroll(to: origin)
+            clip.scroll(to: CGPoint(x: clip.bounds.minX + after.x - before.x, y: clip.bounds.minY + after.y - before.y))
             enclosingScrollView?.reflectScrolledClipView(clip)
         }
         needsDisplay = true
     }
 
-    /// The window was resized, zoomed or the view was centred: cover the visible area again.
-    func viewportChanged() { layoutCanvas() }
+
 
     /// After every change to the shapes: the canvas follows them, then autosave and the toolbar.
     private func changed() {
         // Edits never move the image on screen.
-        layoutCanvas(recenter: false)
+        layoutCanvas()
         onChange?()
     }
 
     /// bounds(_:) rebuilds a pen outline, which is costly for long strokes; cached per shape value.
     private var boundsCache: [UUID: (Annotation, CGRect)] = [:]
+    private var isLayingOut = false
 
     private func cachedBounds(_ a: Annotation) -> CGRect {
         if let (cached, rect) = boundsCache[a.id], cached == a { return rect }
@@ -212,7 +199,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Handles and outlines are sized in screen points, so they change with zoom.
     /// Zooming, in or out, stays around the cursor; only opening, Fit and resizing the window centre.
     func zoomChanged() {
-        layoutCanvas(recenter: false)
+        layoutCanvas()
         needsDisplay = true
     }
 
@@ -470,7 +457,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 let pad = renderer.lineWidth(a) * 3 + 4
                 setNeedsDisplay(CGRect(x: min(last.x, p.x), y: min(last.y, p.y), width: abs(p.x - last.x), height: abs(p.y - last.y))
                     .insetBy(dx: -pad, dy: -pad).insetBy(dx: -40 * renderer.scale, dy: -40 * renderer.scale))
-                layoutCanvas(recenter: false)
+                layoutCanvas()
                 return
             }
             // The highlighter also straightens when held still; moving on restarts the wait.
@@ -549,7 +536,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case nil: break
         }
         // A shape dragged past the canvas enlarges it while dragging.
-        layoutCanvas(recenter: false)
+        layoutCanvas()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -867,7 +854,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             default: break
             }
         }
-        layoutCanvas(recenter: false)
+        layoutCanvas()
     }
 
     /// Shift or Alt pressed or released while drawing: apply it at once, without a mouse move.
@@ -911,7 +898,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             case .text, .counter: break
             }
         }
-        layoutCanvas(recenter: false)
+        layoutCanvas()
     }
 
     // MARK: Text editing
