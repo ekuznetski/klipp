@@ -54,8 +54,10 @@ final class EditorToolbar: NSView {
         super.init(frame: frame)
         tools.segmentCount = Self.toolList.count
         tools.trackingMode = .selectOne
+        // One size and weight for every glyph, so no tool looks heavier than the others.
+        let glyph = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         for (i, t) in Self.toolList.enumerated() {
-            tools.setImage(NSImage(systemSymbolName: t.1, accessibilityDescription: t.2), forSegment: i)
+            tools.setImage(NSImage(systemSymbolName: t.1, accessibilityDescription: t.2)?.withSymbolConfiguration(glyph), forSegment: i)
             tools.setToolTip(t.2, forSegment: i)
             tools.setWidth(34, forSegment: i)
         }
@@ -75,6 +77,10 @@ final class EditorToolbar: NSView {
         moreColors.action = #selector(moreColorsClicked(_:))
         moreColors.isBordered = false
         moreColors.toolTip = "More colours"
+        moreColors.image = moreColors.image?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        moreColors.contentTintColor = .secondaryLabelColor
+        moreColors.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        moreColors.heightAnchor.constraint(equalToConstant: 20).isActive = true
 
         sizes.selectedSegment = 1
         sizes.target = self
@@ -88,7 +94,10 @@ final class EditorToolbar: NSView {
         strength.action = #selector(strengthChanged)
         strength.widthAnchor.constraint(equalToConstant: 90).isActive = true
         strength.toolTip = "Smoothing strength"
-        penGroup.setViews([penStyle, NSTextField(labelWithString: "Smoothing"), strength], in: .leading)
+        let smoothing = NSTextField(labelWithString: "Smoothing")
+        smoothing.font = .systemFont(ofSize: 11)
+        smoothing.textColor = .secondaryLabelColor
+        penGroup.setViews([penStyle, smoothing, strength], in: .leading)
         penGroup.isHidden = true
         redact.selectedSegment = 0
         redact.target = self
@@ -98,6 +107,8 @@ final class EditorToolbar: NSView {
         let copyText = Self.iconButton("text.viewfinder", "Copy the text in the screenshot (Shift+Cmd+C)")
         copyText.target = self; copyText.action = #selector(copyTextClicked)
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
+        // The main action: the only accent-coloured control in the bar.
+        copy.bezelColor = .controlAccentColor
         copy.toolTip = "Copy the image with annotations (Cmd+C)"
         undoButton.target = self; undoButton.action = #selector(undoClicked)
         redoButton.target = self; redoButton.action = #selector(redoClicked)
@@ -110,24 +121,26 @@ final class EditorToolbar: NSView {
         zoomOut.target = self; zoomOut.action = #selector(zoomOutClicked)
         let zoomIn = Self.iconButton("plus.magnifyingglass", "Zoom in (Cmd+=)")
         zoomIn.target = self; zoomIn.action = #selector(zoomInClicked)
-        zoomLabel.bezelStyle = .inline
+        Self.styleTextButton(zoomLabel)
         zoomLabel.toolTip = "Actual size (Cmd+0)"
         zoomLabel.target = self; zoomLabel.action = #selector(actualClicked)
         zoomLabel.widthAnchor.constraint(equalToConstant: 52).isActive = true
         let fit = NSButton(title: "Fit", target: self, action: #selector(fitClicked))
-        fit.bezelStyle = .inline
+        Self.styleTextButton(fit)
         fit.toolTip = "Zoom to fit (Cmd+9)"
         let zoom = NSStackView(views: [zoomOut, zoomLabel, zoomIn, fit])
         zoom.spacing = 4
         setHistory(canUndo: false, canRedo: false)
 
         let colors = NSStackView(views: swatches + [moreColors])
-        colors.spacing = 6
+        colors.spacing = 8
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         // Tool options come last on the left, so showing or hiding them moves nothing else.
-        let row = NSStackView(views: [tools, colors, sizes, history, penGroup, redact, spacer, zoom, copyText, copy])
-        row.spacing = 16
+        let row = NSStackView(views: [tools, Self.divider(), colors, Self.divider(), sizes, Self.divider(), history,
+                                      penGroup, redact, spacer, zoom, copyText, copy])
+        row.spacing = 12
+        row.setCustomSpacing(8, after: copyText)
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
@@ -140,11 +153,34 @@ final class EditorToolbar: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    /// Borderless and grey like the tool glyphs; the bezel shows only under the pointer.
     private static func iconButton(_ symbol: String, _ tip: String) -> NSButton {
         let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip)!, target: nil, action: nil)
         b.bezelStyle = .texturedRounded
+        b.isBordered = false
+        b.showsBorderOnlyWhileMouseInside = true
+        b.contentTintColor = .secondaryLabelColor
         b.toolTip = tip
+        b.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 28).isActive = true
         return b
+    }
+
+    private static func styleTextButton(_ b: NSButton) {
+        b.bezelStyle = .texturedRounded
+        b.isBordered = false
+        b.showsBorderOnlyWhileMouseInside = true
+        b.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        b.contentTintColor = .labelColor
+    }
+
+    /// A thin vertical line between groups of controls.
+    private static func divider() -> NSView {
+        let line = NSBox()
+        line.boxType = .separator
+        line.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        line.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        return line
     }
 
     func setHistory(canUndo: Bool, canRedo: Bool) {
@@ -166,11 +202,21 @@ final class EditorToolbar: NSView {
         sizes.selectedSegment = SizeLevel.allCases.firstIndex(of: size) ?? 1
     }
 
+    /// The selected swatch gets a ring with a gap, so its own colour stays fully visible (an accent
+    /// border hid the colour and vanished on the blue swatch).
     private func highlightSwatch(_ tag: Int) {
-        for b in swatches {
-            b.layer?.borderWidth = b.tag == tag ? 3 : 1
-            b.layer?.borderColor = (b.tag == tag ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
-        }
+        for b in swatches { Self.setSelected(b, b.tag == tag) }
+    }
+
+    private static func setSelected(_ b: NSButton, _ selected: Bool) {
+        guard let ring = b.layer, let fill = ring.sublayers?.first else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.borderWidth = selected ? 2 : 0
+        ring.borderColor = NSColor.labelColor.cgColor
+        fill.frame = ring.bounds.insetBy(dx: selected ? 4 : 0, dy: selected ? 4 : 0)
+        fill.cornerRadius = fill.frame.width / 2
+        CATransaction.commit()
     }
 
     private static func swatch(_ c: RGBA, tag: Int, target: AnyObject, action: Selector) -> NSButton {
@@ -178,12 +224,19 @@ final class EditorToolbar: NSView {
         b.tag = tag
         b.isBordered = false
         b.wantsLayer = true
-        b.layer?.backgroundColor = c.cgColor
-        b.layer?.cornerRadius = 9
-        b.layer?.borderColor = NSColor.separatorColor.cgColor
-        b.layer?.borderWidth = 1
-        b.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        b.frame = CGRect(x: 0, y: 0, width: 20, height: 20)
+        b.layer?.cornerRadius = 10
+        // The colour sits on its own layer with a faint edge, so black and white swatches stay
+        // visible on the dark bar.
+        let fill = CALayer()
+        fill.frame = CGRect(x: 0, y: 0, width: 20, height: 20)
+        fill.cornerRadius = 10
+        fill.backgroundColor = c.cgColor
+        fill.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
+        fill.borderWidth = 1
+        b.layer?.addSublayer(fill)
+        b.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 20).isActive = true
         return b
     }
 
@@ -192,7 +245,7 @@ final class EditorToolbar: NSView {
     func setCustom(_ c: RGBA) {
         customColor = c
         UserDefaults.standard.set(c.hex, forKey: Self.customColorKey)
-        customSwatch.layer?.backgroundColor = c.cgColor
+        customSwatch.layer?.sublayers?.first?.backgroundColor = c.cgColor
         customSwatch.toolTip = c.hex
         customSwatch.isHidden = false
         highlightSwatch(Self.customTag)
