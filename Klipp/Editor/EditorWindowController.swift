@@ -588,8 +588,21 @@ private final class ZoomingScrollView: NSScrollView {
     }
 }
 
-/// A free view onto the canvas, as in Figma: the image can be moved and zoomed anywhere, even
-/// past the document's edges; nothing pulls it back to the centre mid-zoom. Opening and Fit centre it.
+/// A free view onto the canvas, as in Figma: the image can be moved and zoomed anywhere within the
+/// wide work area around it; nothing pulls it back to the centre mid-zoom. Opening and Fit centre it.
 private final class FreeClipView: NSClipView {
-    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect { proposed }
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        // AppKit asks with an infinite origin to learn how far the view can scroll, so the answer must
+        // be a real edge: the view stays on the document, and a view larger than the document may put
+        // it anywhere inside.
+        let doc = documentRect
+        var r = proposed
+        r.origin.x = Self.clamp(r.origin.x, doc.minX, doc.maxX - r.width)
+        r.origin.y = Self.clamp(r.origin.y, doc.minY, doc.maxY - r.height)
+        return r
+    }
+
+    private static func clamp(_ v: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat {
+        min(max(v, min(a, b)), max(a, b))
+    }
 }
