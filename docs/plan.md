@@ -7,7 +7,7 @@ whole-project review by Fable and Codex before merge, findings verified and fixe
 - git init, private GitHub repo `klipp`, beads, trail index (replaces graft/).
 - Xcode project generated from `project.yml` by XcodeGen (needs owner's OK: brew tool, build-time only, nothing ships in the app).
 - Signing: Apple Development certificate. `scripts/install.sh`: xcodebuild Release + copy to /Applications.
-- Check: `xcodebuild build test` passes; installed app launches as a menu-bar item.
+- Check: build passes; installed app launches as a menu-bar item. The unit-test target arrives with the first pure logic (stage 1).
 
 ## Stage 1 - Pen test bench
 - Debug window: draw with the mouse, 4 variants side by side (lazy brush, exponential smoothing + Catmull-Rom,
