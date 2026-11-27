@@ -342,16 +342,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 layoutCanvas()
                 return
             }
-            change(id, live: true) { a in
-                switch a.kind {
-                case .arrow: a.kind = .arrow(from: start, to: p)
-                case .pen(var pts, let s, let k, let v): pts.append(p); a.kind = .pen(points: pts, style: s, strength: k, penVersion: v)
-                case .rectangle: a.kind = .rectangle(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
-                case .pixelate: a.kind = .pixelate(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
-                case .solid: a.kind = .solid(CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y))
-                case .text: break
-                }
-            }
+            reshapeCreating(id, start: start, to: p, flags: event.modifierFlags)
         case .moving(let last)?:
             let moved = model.selectedShapes
             let d = CGVector(dx: p.x - last.x, dy: p.y - last.y)
@@ -549,7 +540,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         changed()
     }
 
+    /// Duplicates the selection, or with nothing selected the last shape drawn; the copy is selected.
     @objc func duplicate(_ sender: Any?) {
+        if model.selection.isEmpty, let last = model.shapes.last { model.selection = [last.id] }
         guard !model.selection.isEmpty else { return }
         model.duplicateSelection(offset: CGVector(dx: 12 * renderer.scale, dy: 12 * renderer.scale))
         needsDisplay = true
@@ -564,7 +557,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(undo(_:)): return model.canUndo
         case #selector(redo(_:)): return model.canRedo
-        case #selector(delete(_:)), #selector(duplicate(_:)): return !model.selection.isEmpty
+        case #selector(delete(_:)): return !model.selection.isEmpty
+        case #selector(duplicate(_:)): return !model.selection.isEmpty || !model.shapes.isEmpty
         case #selector(paste(_:)): return NSPasteboard.general.data(forType: Self.shapesType) != nil
         default: return true
         }
@@ -601,12 +595,42 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         layoutCanvas()
     }
 
-    /// Shift pressed or released while a straight line is held still: snap or unsnap it at once.
+    /// Shift or Alt pressed or released while drawing: apply it at once, without a mouse move.
     override func flagsChanged(with event: NSEvent) {
-        guard penStraight, case .creating(let id, _)? = drag,
-              let window else { return super.flagsChanged(with: event) }
+        guard case .creating(let id, let start)? = drag, let window else { return super.flagsChanged(with: event) }
         let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        straighten(id, to: p, snap: event.modifierFlags.contains(.shift))
+        if penStraight {
+            straighten(id, to: p, snap: event.modifierFlags.contains(.shift))
+        } else if case .pen? = model.shapes.first(where: { $0.id == id })?.kind {
+            return
+        } else {
+            reshapeCreating(id, start: start, to: p, flags: event.modifierFlags)
+        }
+    }
+
+    /// The shape being drawn, from its start to `p`. Shift snaps an arrow to 15-degree steps and
+    /// makes a rectangle (or hiding area) square; Alt draws a rectangle from its centre.
+    private func reshapeCreating(_ id: UUID, start: CGPoint, to p: CGPoint, flags: NSEvent.ModifierFlags) {
+        let shift = flags.contains(.shift), alt = flags.contains(.option)
+        var dx = p.x - start.x, dy = p.y - start.y
+        if shift {
+            let side = max(abs(dx), abs(dy))
+            dx = dx < 0 ? -side : side
+            dy = dy < 0 ? -side : side
+        }
+        let rect = alt ? CGRect(x: start.x - dx, y: start.y - dy, width: 2 * dx, height: 2 * dy)
+                       : CGRect(x: start.x, y: start.y, width: dx, height: dy)
+        change(id, live: true) { a in
+            switch a.kind {
+            case .arrow: a.kind = .arrow(from: start, to: StraightLine.end(from: start, to: p, snap: shift))
+            case .pen(var pts, let s, let k, let v): pts.append(p); a.kind = .pen(points: pts, style: s, strength: k, penVersion: v)
+            case .rectangle: a.kind = .rectangle(rect)
+            case .pixelate: a.kind = .pixelate(rect)
+            case .solid: a.kind = .solid(rect)
+            case .text: break
+            }
+        }
+        layoutCanvas()
     }
 
     // MARK: Text editing

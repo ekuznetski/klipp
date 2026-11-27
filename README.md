@@ -50,7 +50,11 @@ Klipp asks for two permissions, each once:
 | C | Crop (click without dragging removes the crop) |
 | Arrow keys | Move the selected shapes by 1 point, with Shift by 10 |
 | Delete | Delete the selected shapes |
-| Cmd+D, Cmd+C, Cmd+V | Duplicate, copy, paste shapes |
+| Cmd+D | Duplicate the selected shapes, or the last shape drawn |
+| Cmd+C, Cmd+V | Copy, paste shapes |
+| Shift while drawing | Arrow at 15-degree steps, square rectangle or hiding area |
+| Alt while drawing | Rectangle or hiding area from its centre |
+| Hold the pen still for 0.5 s | The stroke becomes a straight line (Shift: 15-degree steps) |
 | Cmd+C or Ctrl+C with nothing selected | Copy the image and close the window |
 | Cmd+Z, Shift+Cmd+Z | Undo, redo |
 | Cmd+=, Cmd+-, Cmd+0, Cmd+9 | Zoom in, out, actual size, fit (also pinch or Cmd+scroll) |
