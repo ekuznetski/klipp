@@ -23,5 +23,8 @@ done
 rm -rf "$dest.old"
 if [ -d "$dest" ]; then mv "$dest" "$dest.old"; fi
 mv "$dest.new" "$dest"
+# The app is replaced in place; refresh Launch Services so Finder and the Dock pick up a new icon.
+touch "$dest"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
 rm -rf "$dest.old"
 open "$dest"
