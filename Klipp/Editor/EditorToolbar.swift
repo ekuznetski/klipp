@@ -112,7 +112,8 @@ final class EditorToolbar: NSView {
         colors.spacing = 6
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let row = NSStackView(views: [tools, colors, sizes, penGroup, redact, history, spacer, zoom, copy])
+        // Tool options come last on the left, so showing or hiding them moves nothing else.
+        let row = NSStackView(views: [tools, colors, sizes, history, penGroup, redact, spacer, zoom, copy])
         row.spacing = 16
         row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
