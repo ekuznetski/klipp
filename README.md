@@ -38,6 +38,7 @@ Klipp asks for two permissions, each once:
   take the whole window. The size in pixels and a loupe follow the cursor. Esc or a right click cancels.
 - On release the screenshot is on the clipboard and a preview appears next to the cursor for a few
   seconds. Drag the preview into another app to drop the PNG file; click it to open the editor.
+  The preview grows very slightly under the mouse (not with Reduce Motion on).
 - **Open Klipp** in the menu bar opens the editor with the latest screenshot and the history.
 
 ### Editor
