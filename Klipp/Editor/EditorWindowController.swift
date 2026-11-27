@@ -24,7 +24,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private let saveQueue = DispatchQueue(label: "klipp.editor.save", qos: .utility)
     private var reportedSaveFailure = false
     /// Annotations of the unsaved capture (autosave off), kept while Klipp runs.
-    private var unsaved: (image: CGImage, document: AnnotationDocument)?
+    /// Keyed by the capture's id, not its image: the image object is replaced after the capture is encoded.
+    private var unsaved: (id: Int, document: AnnotationDocument)?
+    /// The id of the unsaved capture on the canvas, if that is what is open.
+    private var unsavedID: Int?
 
     private var store: CaptureStore { CaptureStore(folder: CaptureSettings.folder) }
 
@@ -38,7 +41,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 return
             }
             if latest.record == nil {
-                openUnsaved(latest.image, scale: latest.scale)
+                openUnsaved(latest.image, scale: latest.scale, id: latest.id)
                 return
             }
         }
@@ -82,18 +85,20 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                     return
                 }
                 editor.record = record
+                editor.unsavedID = nil
                 editor.show(original: original, document: document, keepFocus: keepFocus)
                 editor.history?.select(record)
             } }
         }
     }
 
-    func openUnsaved(_ image: CGImage, scale: CGFloat) {
+    func openUnsaved(_ image: CGImage, scale: CGFloat, id: Int) {
         Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public)")
         leaveCurrent()
         openGeneration += 1
         record = nil
-        let document = unsaved.flatMap { $0.image === image ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
+        unsavedID = id
+        let document = unsaved.flatMap { $0.id == id ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
         show(original: image, document: document)
         history?.select(nil)
     }
@@ -102,7 +107,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private func leaveCurrent() {
         guard let canvas else { return }
         canvas.commitText()
-        if record == nil, canvas.original.width > 1 { unsaved = (canvas.original, canvas.document) }
+        if record == nil, canvas.original.width > 1, let id = unsavedID { unsaved = (id, canvas.document) }
         flushSave()
     }
 
@@ -150,10 +155,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     /// The capture open as unsaved (opened before its files were written) now has files: attach
     /// them, so edits made meanwhile and from now on save themselves.
-    func captureSaved(_ image: CGImage, as saved: CaptureRecord) {
+    func captureSaved(id: Int, as saved: CaptureRecord) {
         history?.reload()
-        guard record == nil, let canvas, canvas.original === image else { return }
+        guard record == nil, canvas != nil, unsavedID == id else { return }
         record = saved
+        unsavedID = nil
         unsaved = nil
         savedRevision = -1
         flushSave()
@@ -498,7 +504,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// so the save does not depend on this window still being open (or the app still running:
     /// `prepareForQuit` waits for the queue).
     func saveUnsaved() {
-        guard record == nil, let canvas else { return }
+        guard record == nil, let canvas, let id = unsavedID else { return }
         canvas.commitText()
         let original = canvas.original, document = canvas.document, renderer = canvas.renderer
         let revision = canvas.model.revision
@@ -515,12 +521,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 editor.history?.reload()
-                guard editor.canvas?.original === original else {
-                    // The window closed meanwhile: the capture is on disk, so it is no longer unsaved.
-                    if editor.unsaved?.image === original { editor.unsaved = nil }
+                guard editor.canvas != nil, editor.unsavedID == id else {
+                    // Closed or replaced meanwhile: the capture is on disk, so it is no longer unsaved.
+                    if editor.unsaved?.id == id { editor.unsaved = nil }
                     return
                 }
                 editor.record = saved
+                editor.unsavedID = nil
                 editor.unsaved = nil
                 editor.savedRevision = revision
                 // Edits made while the write ran are saved on top of it.

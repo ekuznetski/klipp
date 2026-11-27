@@ -11,7 +11,8 @@ final class CaptureOutput {
     static let shared = CaptureOutput()
 
     /// The latest capture, also when autosave is off (then it exists only here, until saved by hand).
-    private(set) var latest: (image: CGImage, scale: CGFloat, record: CaptureRecord?)?
+    /// `id` identifies the capture (not its pixels, which are swapped for a compact copy once encoded).
+    private(set) var latest: (image: CGImage, scale: CGFloat, record: CaptureRecord?, id: Int)?
     private var job: PNGJob?
     private var generation = 0
     private var reportedFolders: Set<URL> = []
@@ -24,7 +25,7 @@ final class CaptureOutput {
         let gen = generation
         let job = PNGJob(image: image, scale: scale)
         self.job = job
-        latest = (image, scale, nil)
+        latest = (image, scale, nil, gen)
         TemporaryExport.removeAll()
 
         let item = NSPasteboardItem()
@@ -34,7 +35,7 @@ final class CaptureOutput {
         Clipboard.markOwned()
 
         if CaptureSettings.openEditorAfterCapture {
-            EditorWindowController.shared.openUnsaved(image, scale: scale)
+            EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen)
         } else {
             PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
                                  onOpen: { EditorWindowController.shared.openLatest() },
@@ -60,7 +61,7 @@ final class CaptureOutput {
                 case .success(let record):
                     Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes")
                     output.latest?.record = record
-                    EditorWindowController.shared.captureSaved(image, as: record)
+                    EditorWindowController.shared.captureSaved(id: gen, as: record)
                     HistoryCleaner.run()
                 case .failure(let error):
                     Log.store.error("save failed: \(error.localizedDescription, privacy: .public)")
