@@ -96,10 +96,11 @@ public struct CaptureStore: Sendable {
                              date: date)
     }
 
-    /// Writes a new capture: the visible PNG, the original and empty annotations. The name is claimed
-    /// by creating its metadata folder, which fails if another save got there first, so concurrent
-    /// saves never share a name. A failed save leaves nothing behind.
-    public func save(png: Data, original: Data, date: Date, source: CaptureSource? = nil) throws -> CaptureRecord {
+    /// Writes a new capture: the visible PNG, the original and the annotations (empty unless given,
+    /// for a capture edited before it was saved). The name is claimed by creating its metadata
+    /// folder, which fails if another save got there first, so concurrent saves never share a name. A failed save leaves nothing behind.
+    public func save(png: Data, original: Data, annotations: Data = CaptureStore.emptyAnnotations, date: Date,
+                     source: CaptureSource? = nil) throws -> CaptureRecord {
         let fm = FileManager.default
         try fm.createDirectory(at: metaFolder, withIntermediateDirectories: true)
         var taken = Set<String>()
@@ -117,7 +118,7 @@ public struct CaptureStore: Sendable {
             }
             do {
                 try original.write(to: record.originalURL, options: .atomic)
-                try Self.emptyAnnotations.write(to: record.annotationsURL, options: .atomic)
+                try annotations.write(to: record.annotationsURL, options: .atomic)
                 if let source { try JSONEncoder().encode(source).write(to: record.sourceURL, options: .atomic) }
                 try png.write(to: record.pngURL, options: .atomic)
             } catch {

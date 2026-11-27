@@ -485,20 +485,37 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     /// Cmd+S when autosave is off: puts the unsaved capture, with its annotations, into history.
+    /// The document and the flattened image are snapshotted now and written by the queued operation,
+    /// so the save does not depend on this window still being open (or the app still running:
+    /// `prepareForQuit` waits for the queue).
     func saveUnsaved() {
         guard record == nil, let canvas else { return }
         canvas.commitText()
-        let original = canvas.original, scale = CGFloat(canvas.renderer.scale), store = self.store
+        let original = canvas.original, document = canvas.document, renderer = canvas.renderer
+        let revision = canvas.model.revision
+        let scale = CGFloat(document.scale), store = self.store
         saveQueue.async {
-            guard let png = Self.png(original, scale: scale), let saved = try? store.save(png: png, original: png, date: Date()) else { return }
+            guard let originalPNG = Self.png(original, scale: scale),
+                  let flat = renderer.flatten(document.shapes, original: original, crop: document.crop),
+                  let png = Self.png(flat, scale: scale),
+                  let annotations = try? document.encoded(),
+                  let saved = try? store.save(png: png, original: originalPNG, annotations: annotations, date: Date()) else {
+                Log.editor.error("save of the unsaved capture failed")
+                return
+            }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
-                guard editor.canvas?.original === original else { return }
+                editor.history?.reload()
+                guard editor.canvas?.original === original else {
+                    // The window closed meanwhile: the capture is on disk, so it is no longer unsaved.
+                    if editor.unsaved?.image === original { editor.unsaved = nil }
+                    return
+                }
                 editor.record = saved
                 editor.unsaved = nil
-                editor.savedRevision = -1
+                editor.savedRevision = revision
+                // Edits made while the write ran are saved on top of it.
                 editor.flushSave()
-                editor.history?.reload()
                 editor.history?.select(saved)
             } }
         }

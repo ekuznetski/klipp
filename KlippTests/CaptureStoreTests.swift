@@ -42,6 +42,19 @@ struct CaptureStoreTests {
         #expect(store.list().map(\.name) == [second.name])
     }
 
+    @Test func saveKeepsGivenAnnotationsInTheSameWrite() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureStore(folder: folder)
+        let annotations = Data(#"{"version":1,"shapes":[{"edited":true}]}"#.utf8)
+
+        let record = try store.save(png: Data([1]), original: Data([2]), annotations: annotations, date: date)
+
+        #expect(try Data(contentsOf: record.annotationsURL) == annotations)
+        #expect(try Data(contentsOf: record.pngURL) == Data([1]))
+        #expect(try Data(contentsOf: record.originalURL) == Data([2]))
+    }
+
     @Test func concurrentSavesNeverShareAName() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
