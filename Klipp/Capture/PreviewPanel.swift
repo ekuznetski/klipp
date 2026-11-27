@@ -135,7 +135,10 @@ private final class PreviewView: NSView, NSDraggingSource {
         imageLayer.minificationFilter = .trilinear
         layer?.addSublayer(imageLayer)
 
-        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+        closeButton.imagePosition = .imageOnly
+        closeButton.imageScaling = .scaleProportionallyDown
         closeButton.isBordered = false
         closeButton.contentTintColor = .white
         closeButton.target = self
@@ -144,8 +147,11 @@ private final class PreviewView: NSView, NSDraggingSource {
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeButton)
         NSLayoutConstraint.activate([
-            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            // Square, with the same gap above and to the right, so the cross sits centred in its corner.
+            closeButton.widthAnchor.constraint(equalToConstant: 20),
+            closeButton.heightAnchor.constraint(equalToConstant: 20),
+            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
         ])
     }
 

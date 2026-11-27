@@ -207,9 +207,19 @@ final class EditorToolbar: NSView {
         let stack = NSStackView(views: [grid, other])
         stack.orientation = .vertical
         stack.spacing = 14
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 16, right: 18)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        // The popover takes its size from the view; the padding is set by constraints so it counts.
+        let container = NSView()
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16),
+        ])
         let vc = NSViewController()
-        vc.view = stack
+        vc.view = container
+        vc.preferredContentSize = container.fittingSize
         let pop = NSPopover()
         pop.contentViewController = vc
         pop.behavior = .transient
