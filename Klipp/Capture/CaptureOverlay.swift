@@ -60,6 +60,8 @@ final class CaptureOverlayView: NSView {
     private let dimLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
     private let sizeLabel = CATextLayer()
+    private let guideShade = CAShapeLayer()
+    private let guideLine = CAShapeLayer()
     private let loupe = CALayer()
     private let loupeImage = CALayer()
     private let loupeCross = CAShapeLayer()
@@ -96,6 +98,20 @@ final class CaptureOverlayView: NSView {
         borderLayer.strokeColor = NSColor.white.cgColor
         borderLayer.lineWidth = 1
         root.addSublayer(borderLayer)
+
+        // Dashed guide lines through the cursor across the whole screen: white and black dashes
+        // alternate, so they show on any background.
+        for (layer, color, phase) in [(guideShade, NSColor.black.withAlphaComponent(0.6), 4.0),
+                                      (guideLine, NSColor.white.withAlphaComponent(0.9), 0.0)] {
+            layer.frame = bounds
+            layer.fillColor = nil
+            layer.strokeColor = color.cgColor
+            layer.lineWidth = 1
+            layer.lineDashPattern = [4, 4]
+            layer.lineDashPhase = phase
+            layer.isHidden = true
+            root.addSublayer(layer)
+        }
 
         sizeLabel.fontSize = 11
         sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -230,6 +246,7 @@ final class CaptureOverlayView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         updateDim()
+        updateGuides(at: cursor)
         updateLoupe(at: cursor)
         CATransaction.commit()
     }
@@ -251,6 +268,18 @@ final class CaptureOverlayView: NSView {
         origin.x = min(max(origin.x, 0), bounds.width - w)
         sizeLabel.frame = CGRect(x: origin.x, y: origin.y, width: w, height: h)
         sizeLabel.isHidden = false
+    }
+
+    private func updateGuides(at p: CGPoint) {
+        // On whole points, so the lines stay sharp instead of blurring across two pixels.
+        let x = p.x.rounded(), y = p.y.rounded()
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: bounds.height))
+        path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: bounds.width, y: y))
+        for layer in [guideShade, guideLine] {
+            layer.path = path
+            layer.isHidden = false
+        }
     }
 
     private func updateLoupe(at p: CGPoint) {
