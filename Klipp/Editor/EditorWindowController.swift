@@ -52,6 +52,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         // Quick clicks through the history decode in order; only the last one is shown.
         openGeneration += 1
         let generation = openGeneration
+        let revisionAtOpen = canvas?.model.revision
         let url = record.originalURL, annotations = record.annotationsURL
         // Decoding a 5K PNG takes tens of milliseconds: off the main thread, after pending writes.
         saveQueue.async {
@@ -72,6 +73,14 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 guard editor.openGeneration == generation else { return }
+                // The outgoing capture stayed editable while this one decoded: save those edits too.
+                editor.leaveCurrent()
+                // Reopening the capture that is already open: the decode predates the edits made
+                // meanwhile, so the open canvas is the newer state; keep it.
+                if editor.record?.name == record.name, let canvas = editor.canvas,
+                   canvas.model.revision != revisionAtOpen {
+                    return
+                }
                 editor.record = record
                 editor.show(original: original, document: document, keepFocus: keepFocus)
                 editor.history?.select(record)
