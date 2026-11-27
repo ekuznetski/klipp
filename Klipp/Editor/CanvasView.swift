@@ -204,6 +204,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.saveGState()
         ctx.addPath(renderer.roundedOutline(canvasRect))
         ctx.clip()
+        renderer.drawSpotlights(model.shapes, in: ctx)
         for a in model.shapes where a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
@@ -292,7 +293,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func handles(_ a: Annotation) -> [(handle: Handle, point: CGPoint)] {
         switch a.kind {
         case .arrow(let from, let to): return [(.arrowStart, from), (.arrowEnd, to)]
-        case .rectangle(let r), .pixelate(let r), .solid(let r):
+        case .rectangle(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
             let s = r.standardized
             return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
                     (.corner(2), CGPoint(x: s.maxX, y: s.maxY)), (.corner(3), CGPoint(x: s.minX, y: s.maxY))]
@@ -303,7 +304,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             // With a tail, a second handle moves where it leaves the background.
             guard let base = renderer.tailBasePoint(a) else { return [tip] }
             return [tip, (.tailBase, base)]
-        case .pen: return []
+        case .pen, .marker, .counter: return []
         }
     }
 
@@ -311,6 +312,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func invalidate<S: Sequence>(_ ids: S, extra: [Annotation] = []) where S.Element == UUID? {
         let pad = handleSize * 2
         for a in model.shapes.filter({ ids.contains($0.id) }) + extra {
+            // A spotlight dims everything around it: any change to one repaints the whole view.
+            if case .spotlight = a.kind { needsDisplay = true; return }
             setNeedsDisplay(cachedBounds(a).insetBy(dx: -pad, dy: -pad))
         }
     }
@@ -388,11 +391,21 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             model.preview { $0.append(a) }
             beginTextEdit(a)
             return
+        case .counter:
+            // One click, one marker, numbered after the highest one so far.
+            let next = (model.shapes.compactMap { s -> Int? in if case .counter(_, let n) = s.kind { return n } else { return nil } }.max() ?? 0) + 1
+            model.insert([Annotation(kind: .counter(center: p, number: next), color: color, size: size)])
+            setSelection([])
+            needsDisplay = true
+            changed()
+            return
+        case .marker: kind = .marker(points: [p])
+        case .spotlight: kind = .spotlight(CGRect(origin: p, size: .zero))
         }
         let a = Annotation(kind: kind, color: color, size: size)
         model.preview { $0.append(a) }
         drag = .creating(a.id, start: p)
-        if tool == .pen { penStraight = false; restartHoldTimer(at: p) }
+        if tool == .pen || tool == .marker { penStraight = false; restartHoldTimer(at: p) }
         invalidate([a.id])
     }
 
@@ -421,6 +434,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 layoutCanvas()
                 return
             }
+            // The highlighter also straightens when held still; moving on restarts the wait.
+            if case .marker? = model.shapes.first(where: { $0.id == id })?.kind,
+               hypot(p.x - holdAnchor.x, p.y - holdAnchor.y) > 3 * renderer.scale { restartHoldTimer(at: p) }
             reshapeCreating(id, start: start, to: p, flags: event.modifierFlags)
         case .moving(let last)?:
             if duplicateOnDrag {
@@ -478,6 +494,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case (.rectangle, .corner): a.kind = .rectangle(rect)
                 case (.pixelate, .corner): a.kind = .pixelate(rect)
                 case (.solid, .corner): a.kind = .solid(rect)
+                case (.spotlight, .corner): a.kind = .spotlight(rect)
                 case (.text(let origin, _), .tailBase):
                     let box = self.renderer.textBackgroundRect(a) ?? .null
                     let q = CGPoint(x: min(max(p.x, box.minX), box.maxX), y: min(max(p.y, box.minY), box.maxY))
@@ -544,8 +561,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let minSize = 3 * renderer.scale
         switch a.kind {
         case .arrow(let f, let t): return hypot(t.x - f.x, t.y - f.y) < minSize
-        case .rectangle(let r), .pixelate(let r), .solid(let r): return abs(r.width) < minSize || abs(r.height) < minSize
-        case .pen, .text: return false
+        case .rectangle(let r), .pixelate(let r), .solid(let r), .spotlight(let r): return abs(r.width) < minSize || abs(r.height) < minSize
+        case .marker(let pts): return pts.count < 2
+        case .pen, .text, .counter: return false
         }
     }
 
@@ -554,7 +572,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch (a.kind, handle) {
         case (.arrow(_, let to), .arrowStart): return to
         case (.arrow(let from, _), .arrowEnd): return from
-        case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)), (.solid(let r), .corner(let i)):
+        case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)), (.solid(let r), .corner(let i)),
+             (.spotlight(let r), .corner(let i)):
             let s = r.standardized
             return [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
                     CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][i]
@@ -635,7 +654,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             changed()
         default:
             // Physical keys, so the shortcuts work in any keyboard layout (letters differ in Russian).
-            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate, 34: .eyedropper, 8: .crop]
+            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 4: .marker, 15: .rectangle, 17: .text, 45: .counter,
+                                         11: .pixelate, 1: .spotlight, 34: .eyedropper, 8: .crop]
             if event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let t = tools[event.keyCode] {
                 onToolKey?(t)
             } else {
@@ -757,9 +777,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// The mouse rested on a pen stroke: from now on it is a straight line from its start.
     private func holdElapsed() {
         holdTimer = nil
-        guard case .creating(let id, _)? = drag, !penStraight,
-              case .pen(let pts, _, _, _)? = model.shapes.first(where: { $0.id == id })?.kind,
-              let first = pts.first, let last = pts.last,
+        guard case .creating(let id, _)? = drag, !penStraight, let kind = model.shapes.first(where: { $0.id == id })?.kind else { return }
+        let pts: [CGPoint]
+        switch kind {
+        case .pen(let p, _, _, _), .marker(let p): pts = p
+        default: return
+        }
+        guard let first = pts.first, let last = pts.last,
               hypot(last.x - first.x, last.y - first.y) > 10 * renderer.scale else { return }
         penStraight = true
         straighten(id, to: last, snap: NSEvent.modifierFlags.contains(.shift))
@@ -767,10 +791,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func straighten(_ id: UUID, to p: CGPoint, snap: Bool) {
         change(id, live: true) { a in
-            guard case .pen(let pts, let s, let k, let v) = a.kind, let first = pts.first else { return }
-            let end = StraightLine.end(from: first, to: p, snap: snap)
-            a.kind = .pen(points: StraightLine.points(from: first, to: end, spacing: 2 * renderer.scale),
-                          style: s, strength: k, penVersion: v)
+            switch a.kind {
+            case .pen(let pts, let s, let k, let v):
+                guard let first = pts.first else { return }
+                let end = StraightLine.end(from: first, to: p, snap: snap)
+                a.kind = .pen(points: StraightLine.points(from: first, to: end, spacing: 2 * renderer.scale),
+                              style: s, strength: k, penVersion: v)
+            case .marker(let pts):
+                guard let first = pts.first else { return }
+                a.kind = .marker(points: [first, StraightLine.end(from: first, to: p, snap: snap)])
+            default: break
+            }
         }
         layoutCanvas()
     }
@@ -807,7 +838,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             case .rectangle: a.kind = .rectangle(rect)
             case .pixelate: a.kind = .pixelate(rect)
             case .solid: a.kind = .solid(rect)
-            case .text: break
+            case .spotlight: a.kind = .spotlight(rect)
+            case .marker(var pts):
+                // Shift: a straight highlight from the start, at 15-degree steps.
+                if shift { a.kind = .marker(points: [start, StraightLine.end(from: start, to: p, snap: true)]) } else { pts.append(p); a.kind = .marker(points: pts) }
+            case .text, .counter: break
             }
         }
         layoutCanvas()

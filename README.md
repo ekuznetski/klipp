@@ -46,6 +46,9 @@ Klipp asks for two permissions, each once:
 |---|---|
 | V | Select: click, Shift-click, or drag a frame to select several shapes |
 | A / P / R / T | Arrow / pen / rectangle / text |
+| H | Marker: translucent highlight (Shift or holding still makes it straight) |
+| N | Numbered step: each click places the next number |
+| S | Spotlight: everything outside the area is dimmed |
 | B | Hide: pixelate or solid fill (switch in the toolbar) |
 | I | Eyedropper: pick a colour from the screenshot; it becomes the current colour and its HEX goes to the clipboard |
 | C | Crop mode: drag a frame, adjust it by its handles or move it; Enter, Esc or another tool applies it and shows only the cropped part. C again to adjust; a click without dragging removes it |

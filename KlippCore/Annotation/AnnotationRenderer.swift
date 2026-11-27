@@ -22,8 +22,32 @@ public struct AnnotationRenderer: Sendable {
     // MARK: Drawing
 
     public func draw(_ shapes: [Annotation], original: CGImage, in ctx: CGContext) {
+        drawSpotlights(shapes, in: ctx)
         for a in shapes { draw(a, original: original, in: ctx) }
     }
+
+    /// Dims everything outside the spotlights (one pass for all of them, under the other shapes).
+    public func drawSpotlights(_ shapes: [Annotation], in ctx: CGContext) {
+        let holes = shapes.compactMap { a -> CGRect? in if case .spotlight(let r) = a.kind { return r.standardized } else { return nil } }
+        guard !holes.isEmpty else { return }
+        let path = CGMutablePath()
+        path.addRect(CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6))
+        for r in holes { path.addPath(CGPath(roundedRect: r, cornerWidth: min(cornerRadius * 2, r.width / 2, r.height / 2),
+                                             cornerHeight: min(cornerRadius * 2, r.width / 2, r.height / 2), transform: nil)) }
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 0.55))
+        ctx.fillPath(using: .evenOdd)
+        ctx.restoreGState()
+    }
+
+    /// Diameter of a step marker.
+    public func counterDiameter(_ a: Annotation) -> CGFloat {
+        switch a.size { case .small: 22 * scale; case .medium: 30 * scale; case .large: 42 * scale }
+    }
+
+    /// Width of a highlighter stroke.
+    public func markerWidth(_ a: Annotation) -> CGFloat { a.size.lineWidth * 4 * scale }
 
     public func draw(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool = true) {
         ctx.saveGState()
@@ -59,6 +83,32 @@ public struct AnnotationRenderer: Sendable {
         case .solid(let r):
             ctx.setFillColor(a.color.cgColor)
             ctx.fill(r.standardized)
+        case .counter(let c, let n):
+            let d = counterDiameter(a)
+            let circle = CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d)
+            ctx.setFillColor(a.color.cgColor)
+            ctx.fillEllipse(in: circle)
+            // A thin light ring keeps it readable on a background of the same colour.
+            ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9))
+            ctx.setLineWidth(1.5 * scale)
+            ctx.strokeEllipse(in: circle.insetBy(dx: 0.75 * scale, dy: 0.75 * scale))
+            let layout = textLayout(String(n), origin: .zero, fontSize: d * 0.55)
+            let origin = CGPoint(x: c.x - layout.frame.width / 2, y: c.y - layout.frame.height / 2)
+            drawLines(textLayout(String(n), origin: origin, fontSize: d * 0.55), color: textInk(a).cgColor, in: ctx)
+        case .marker(let points):
+            guard let first = points.first else { return }
+            let path = CGMutablePath()
+            path.move(to: first)
+            if points.count == 1 { path.addLine(to: first) }
+            for p in points.dropFirst() { path.addLine(to: p) }
+            ctx.setStrokeColor(a.color.cgColor.copy(alpha: 0.4) ?? a.color.cgColor)
+            ctx.setLineWidth(markerWidth(a))
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.addPath(path)
+            ctx.strokePath()
+        case .spotlight:
+            break  // drawn for all spotlights at once, see drawSpotlights
         }
     }
 
@@ -268,7 +318,15 @@ public struct AnnotationRenderer: Sendable {
             let box = textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
             guard let tip = a.tail, !box.contains(tip) else { return box }
             return box.union(CGRect(origin: tip, size: .zero)).insetBy(dx: -1, dy: -1)
-        case .pixelate(let r), .solid(let r): return r.standardized
+        case .pixelate(let r), .solid(let r), .spotlight(let r): return r.standardized
+        case .counter(let c, _):
+            let d = counterDiameter(a)
+            return CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d)
+        case .marker(let points):
+            let m = markerWidth(a)
+            guard let first = points.first else { return .null }
+            return points.reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+                .insetBy(dx: -m / 2 - 1, dy: -m / 2 - 1)
         }
     }
 
@@ -286,8 +344,17 @@ public struct AnnotationRenderer: Sendable {
             let rect = r.standardized
             return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
                 && !rect.insetBy(dx: tolerance, dy: tolerance).contains(p)
-        case .text, .pixelate, .solid:
+        case .text, .pixelate, .solid, .counter:
             return bounds(a).contains(p)
+        case .marker(let points):
+            let t = markerWidth(a) / 2
+            if points.count == 1 { return hypot(p.x - points[0].x, p.y - points[0].y) <= t }
+            return zip(points, points.dropFirst()).contains { Self.distance(p, toSegment: $0, $1) <= t }
+        case .spotlight(let r):
+            // On its edge, so shapes inside it stay clickable.
+            let rect = r.standardized
+            return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
+                && !rect.insetBy(dx: tolerance, dy: tolerance).contains(p)
         }
     }
 

@@ -55,7 +55,9 @@ public enum SizeLevel: String, Codable, CaseIterable, Sendable {
     public var fontSize: CGFloat { switch self { case .small: 14; case .medium: 20; case .large: 30 } }
 }
 
-public enum Tool: String, Codable, CaseIterable, Sendable { case select, arrow, pen, rectangle, text, pixelate, eyedropper, crop }
+public enum Tool: String, Codable, CaseIterable, Sendable {
+    case select, arrow, pen, marker, rectangle, text, counter, pixelate, spotlight, eyedropper, crop
+}
 
 /// What the hide tool (B) draws.
 public enum RedactMode: String, Codable, CaseIterable, Sendable { case pixelate, solid }
@@ -70,6 +72,12 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case pixelate(CGRect)
         /// Solid fill in the annotation colour: hides text completely, unlike pixelation.
         case solid(CGRect)
+        /// Numbered step marker: a filled circle with its number.
+        case counter(center: CGPoint, number: Int)
+        /// Highlighter: a wide translucent stroke.
+        case marker(points: [CGPoint])
+        /// Spotlight: everything outside the spotlights is dimmed.
+        case spotlight(CGRect)
     }
 
     public var id: UUID
@@ -95,6 +103,9 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case .text(let o, let s): copy.kind = .text(origin: m(o), string: s)
         case .pixelate(let r): copy.kind = .pixelate(r.offsetBy(dx: d.dx, dy: d.dy))
         case .solid(let r): copy.kind = .solid(r.offsetBy(dx: d.dx, dy: d.dy))
+        case .counter(let c, let n): copy.kind = .counter(center: m(c), number: n)
+        case .marker(let pts): copy.kind = .marker(points: pts.map(m))
+        case .spotlight(let r): copy.kind = .spotlight(r.offsetBy(dx: d.dx, dy: d.dy))
         }
         copy.tail = tail.map(m)
         return copy

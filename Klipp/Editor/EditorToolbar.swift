@@ -41,8 +41,11 @@ final class EditorToolbar: NSView {
     private static let toolList: [(Tool, String, String)] = [
         (.select, "cursorarrow", "Select, drag to select several (V)"),
         (.arrow, "arrow.up.right", "Arrow (A)"), (.pen, "pencil.tip", "Pen (P)"),
+        (.marker, "highlighter", "Marker: translucent highlight, Shift for a straight one (H)"),
         (.rectangle, "rectangle", "Rectangle (R)"), (.text, "textformat", "Text (T)"),
+        (.counter, "1.circle", "Numbered step: click to place 1, 2, 3 (N)"),
         (.pixelate, "checkerboard.rectangle", "Hide: pixelate or solid fill (B)"),
+        (.spotlight, "flashlight.on.fill", "Spotlight: dim everything outside the area (S)"),
         (.eyedropper, "eyedropper", "Pick a colour from the screenshot and copy its HEX (I)"),
         (.crop, "crop", "Crop, click to remove the crop (C)"),
     ]
