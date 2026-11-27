@@ -20,6 +20,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     /// What is open: a saved capture, or the in-memory latest capture when autosave is off.
     private var record: CaptureRecord?
+    /// Name of the capture open in the editor, so background cleanup never touches it.
+    var openCaptureName: String? { record?.name }
     private var savedRevision = 0
     private var saveWork: DispatchWorkItem?
     /// All writes go through one serial queue, so an older save can never land after a newer one.
