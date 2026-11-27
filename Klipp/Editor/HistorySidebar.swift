@@ -13,6 +13,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     var onCopy: (([CaptureRecord]) -> Void)?
     var onCopyText: ((CaptureRecord) -> Void)?
     var onStitch: (([CaptureRecord], Stitch.Direction) -> Void)?
+    var onCompare: ((CaptureRecord, CaptureRecord) -> Void)?
 
     private let table = DeletableTable()
     /// Finds screenshots by the text on them, their captions and the app or window they came from.
@@ -271,11 +272,15 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         }
         add(several ? "Copy \(targets.count) Screenshots" : "Copy") { [weak self] in self?.onCopy?(targets) }
         if !several { add("Copy Text") { [weak self] in self?.onCopyText?(targets[0]) } }
+        if !several, let area = CaptureStore.source(of: targets[0])?.area {
+            add("Recapture Same Area") { CaptureController.shared?.recapture(area) }
+        }
         if several {
             // Oldest first, as the steps happened.
             let ordered = targets.sorted { $0.date < $1.date }
             add("Stitch Top to Bottom") { [weak self] in self?.onStitch?(ordered, .vertical) }
             add("Stitch Side by Side") { [weak self] in self?.onStitch?(ordered, .horizontal) }
+            if ordered.count == 2 { add("Compare") { [weak self] in self?.onCompare?(ordered[0], ordered[1]) } }
         }
         add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets.map(\.pngURL)) }
         menu.addItem(.separator())

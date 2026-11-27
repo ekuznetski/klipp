@@ -19,15 +19,19 @@ public struct CaptureRecord: Equatable, Sendable {
 
 /// The app and window under the selection when the screenshot was taken.
 public struct CaptureSource: Codable, Equatable, Sendable {
+    /// Empty when no window was under the selection (the desktop).
     public var app: String
     public var bundleID: String?
     public var window: String?
+    /// The selected area in global screen points, top-left origin (as CGWindowList reports
+    /// windows), so the same area can be taken again.
+    public var area: CGRect?
 
-    public init(app: String, bundleID: String? = nil, window: String? = nil) {
-        (self.app, self.bundleID, self.window) = (app, bundleID, window)
+    public init(app: String, bundleID: String? = nil, window: String? = nil, area: CGRect? = nil) {
+        (self.app, self.bundleID, self.window, self.area) = (app, bundleID, window, area)
     }
 
-    /// One line for the history: "Safari - Klipp issues", or the app alone.
+    /// One line for the history: "Safari - Klipp issues", the app alone, or nothing.
     public var summary: String {
         guard let window, !window.isEmpty, window != app else { return app }
         return "\(app) - \(window)"

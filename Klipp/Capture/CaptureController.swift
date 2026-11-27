@@ -17,7 +17,11 @@ final class CaptureController {
     private var cursorHidden = false
     private var startedAt: UInt64 = 0
 
+    /// The app's one controller, for "Recapture Same Area" from the history.
+    private(set) static weak var shared: CaptureController?
+
     init() {
+        Self.shared = self
         BackgroundCursor.enable()
         // Enumerating screen content before permission is granted would trigger the system prompt
         // before Klipp has explained why it needs it.
@@ -134,6 +138,7 @@ final class CaptureController {
         let pixels = CaptureGeometry.pixelRect(forSelection: selection, screenSize: window.overlay.bounds.size,
                                                imageSize: CGSize(width: image.width, height: image.height))
         let scale = CGFloat(image.width) / window.overlay.bounds.width
+        let area = Self.globalRect(selection, on: window.frame)
         close()
         guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else {
             Log.capture.error("empty crop selection=\(String(describing: selection), privacy: .public) pixels=\(String(describing: pixels), privacy: .public)")
@@ -141,8 +146,9 @@ final class CaptureController {
         }
         // The frontmost window under the middle of the selection (the list runs front to back).
         let middle = CGPoint(x: selection.midX, y: selection.midY)
-        let source = windowSources[id]?.first { $0.0.contains(middle) }?.1
-        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source?.app ?? "-", privacy: .public)")
+        var source = windowSources[id]?.first { $0.0.contains(middle) }?.1 ?? CaptureSource(app: "")
+        source.area = area
+        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source.app, privacy: .public)")
         CaptureOutput.shared.deliver(cropped, scale: scale, source: source)
     }
 
@@ -178,6 +184,36 @@ final class CaptureController {
     }
 
     /// Normal app windows on screen, front to back, in CoreGraphics global coordinates.
+    /// A selection in overlay coordinates (top-left of `screenFrame`) in global top-left points.
+    private static func globalRect(_ local: CGRect, on screenFrame: CGRect) -> CGRect {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return local.offsetBy(dx: screenFrame.minX, dy: primaryHeight - screenFrame.maxY)
+    }
+
+    /// Takes the same area again, without the overlay: for before/after shots framed identically.
+    func recapture(_ area: CGRect) {
+        guard !isCapturing, CGPreflightScreenCaptureAccess() else { return }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let middle = CGPoint(x: area.midX, y: area.midY)
+        guard let screen = NSScreen.screens.first(where: {
+            $0.frame.offsetBy(dx: 0, dy: primaryHeight - $0.frame.maxY - $0.frame.minY).contains(middle)
+        }), let id = screen.displayID else {
+            Log.capture.error("recapture: no screen shows \(String(describing: area), privacy: .public)")
+            return
+        }
+        let local = CaptureGeometry.localRect(fromGlobalTopLeft: area, screenFrame: screen.frame, primaryScreenHeight: primaryHeight)
+        var source = Self.onScreenWindows().first { $0.frame.contains(middle) }?.source ?? CaptureSource(app: "")
+        source.area = area
+        Log.capture.notice("recapture \(String(describing: area), privacy: .public) display=\(id, privacy: .public)")
+        grabber.grabAll([id]) { _, result in
+            guard case .success(let image) = result else { return }
+            let pixels = CaptureGeometry.pixelRect(forSelection: local, screenSize: screen.frame.size,
+                                                   imageSize: CGSize(width: image.width, height: image.height))
+            guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
+            CaptureOutput.shared.deliver(cropped, scale: CGFloat(image.width) / screen.frame.width, source: source)
+        }
+    }
+
     /// Normal windows of other apps, front to back, with the app and title each belongs to (titles
     /// are readable with the Screen Recording permission Klipp already has).
     private static func onScreenWindows() -> [(frame: CGRect, source: CaptureSource)] {

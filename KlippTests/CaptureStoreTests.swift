@@ -86,7 +86,8 @@ struct CaptureStoreTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = CaptureStore(folder: folder)
-        let source = CaptureSource(app: "Safari", bundleID: "com.apple.Safari", window: "Klipp issues")
+        let source = CaptureSource(app: "Safari", bundleID: "com.apple.Safari", window: "Klipp issues",
+                                   area: CGRect(x: -1440, y: 25, width: 300.5, height: 200))
         let with = try store.save(png: Data([1]), original: Data([2]), date: Date(timeIntervalSince1970: 1_000), source: source)
         let without = try store.save(png: Data([1]), original: Data([2]), date: Date(timeIntervalSince1970: 2_000))
         #expect(CaptureStore.source(of: with) == source)

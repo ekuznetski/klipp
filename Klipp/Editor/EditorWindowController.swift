@@ -210,6 +210,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         history.onDelete = { [weak self] records in records.forEach { self?.trash($0) } }
         history.onCopy = { [weak self] records in self?.copy(records) }
         history.onStitch = { [weak self] records, direction in self?.stitch(records, direction) }
+        history.onCompare = { before, after in
+            guard let a = Self.loadImage(before.pngURL), let b = Self.loadImage(after.pngURL) else { return }
+            CompareWindowController.shared.show(before: a, after: b, scale: Self.scale(of: before.pngURL))
+        }
         history.onCopyText = { [weak self] record in
             guard let image = Self.loadImage(record.pngURL) else { return }
             self?.copyRecognizedText(of: image, region: nil)
