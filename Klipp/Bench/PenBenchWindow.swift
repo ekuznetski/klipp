@@ -35,6 +35,7 @@ final class PenBenchWindow: NSWindow {
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         contentView = stack
+        setContentSize(stack.fittingSize)
         center()
     }
 
@@ -75,8 +76,9 @@ final class PenBenchCanvas: NSView {
         self.model = model
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
-        heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
+        widthAnchor.constraint(equalToConstant: 360).isActive = true
+        heightAnchor.constraint(equalToConstant: 300).isActive = true
+        clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { nil }
@@ -98,7 +100,8 @@ final class PenBenchCanvas: NSView {
         NSColor.separatorColor.setStroke()
         NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
         (variant.title as NSString).draw(at: CGPoint(x: 8, y: 6),
-                                         withAttributes: [.foregroundColor: NSColor.secondaryLabelColor])
+                                         withAttributes: [.foregroundColor: NSColor.darkGray,
+                                                          .font: NSFont.boldSystemFont(ofSize: 12)])
 
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let color = NSColor.systemRed.cgColor
