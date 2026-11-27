@@ -11,6 +11,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     private var window: NSWindow?
     private var openGeneration = 0
+    /// The capture being decoded for `open`, until it lands or is superseded.
+    private var pendingName: String?
     private var canvas: CanvasView?
     private var scrollView: NSScrollView?
     private var toolbar: EditorToolbar?
@@ -55,6 +57,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         // Quick clicks through the history decode in order; only the last one is shown.
         openGeneration += 1
         let generation = openGeneration
+        pendingName = record.name
         let revisionAtOpen = canvas?.model.revision
         let url = record.originalURL, annotations = record.annotationsURL
         // Decoding a 5K PNG takes tens of milliseconds: off the main thread, after pending writes.
@@ -65,6 +68,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 DispatchQueue.main.async { MainActor.assumeIsolated {
                     let editor = EditorWindowController.shared
                     guard editor.openGeneration == generation else { return }
+                    editor.pendingName = nil
                     editor.historyChanged()
                     editor.toast("This screenshot is no longer on disk")
                 } }
@@ -76,6 +80,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 guard editor.openGeneration == generation else { return }
+                editor.pendingName = nil
                 // The outgoing capture stayed editable while this one decoded: save those edits too.
                 editor.leaveCurrent()
                 // Reopening the capture that is already open: the decode predates the edits made
@@ -659,8 +664,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func trash(_ deleted: CaptureRecord) {
-        let wasOpen = deleted.name == record?.name
-        if wasOpen { saveWork?.cancel(); record = nil }
+        // Deleted while its decode is still running: cancel that open, or it would land after the
+        // delete and the next edit would restore the trashed capture.
+        let wasPending = deleted.name == pendingName
+        if wasPending { openGeneration += 1; pendingName = nil }
+        // Only when nothing else is about to open does the deleted open capture hand over to a neighbour.
+        let wasOpen = deleted.name == record?.name && pendingName == nil
+        if deleted.name == record?.name { saveWork?.cancel(); record = nil }
         CaptureOutput.shared.forget(deleted)
         saveQueue.async {
             let fm = FileManager.default
