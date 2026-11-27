@@ -79,28 +79,91 @@ public struct AnnotationRenderer: Sendable {
 
     func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPadding, dy: -textPadding / 2) }
 
-    /// The image with all annotations burned in, cut to `crop` when given.
+    /// The image with all annotations burned in, cut to `crop` when given. Crop and shapes are in
+    /// the original's pixel space; the canvas may extend beyond the original (see `canvasRect`).
     public func flatten(_ shapes: [Annotation], original: CGImage, crop: CGRect?) -> CGImage? {
-        guard let full = flatten(shapes, original: original) else { return nil }
+        let canvas = canvasRect(imageSize: CGSize(width: original.width, height: original.height),
+                                shapes: shapes, bounds: bounds)
+        guard let full = flatten(shapes, original: original, canvas: canvas) else { return nil }
         guard let crop else { return full }
-        let r = crop.standardized.integral.intersection(CGRect(x: 0, y: 0, width: full.width, height: full.height))
+        let r = crop.standardized.integral.intersection(canvas)
         guard r.width >= 1, r.height >= 1 else { return full }
-        // CGImage cropping is in the image's own top-left pixel space, the same as annotations.
-        return full.cropping(to: r)
+        // CGImage cropping is in the result's own top-left pixel space, which starts at the canvas origin.
+        return full.cropping(to: r.offsetBy(dx: -canvas.minX, dy: -canvas.minY))
     }
 
-    /// The image with all annotations burned in, at the original's pixel size.
+    /// The image with all annotations burned in. Shapes that reach past the original's edges
+    /// enlarge the result; the added area is filled with the original's edge colour.
     public func flatten(_ shapes: [Annotation], original: CGImage) -> CGImage? {
-        guard let ctx = CGContext(data: nil, width: original.width, height: original.height, bitsPerComponent: 8,
+        flatten(shapes, original: original, canvas: canvasRect(imageSize: CGSize(width: original.width, height: original.height),
+                                                               shapes: shapes, bounds: bounds))
+    }
+
+    private func flatten(_ shapes: [Annotation], original: CGImage, canvas: CGRect) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: Int(canvas.width), height: Int(canvas.height), bitsPerComponent: 8,
                                   bytesPerRow: 0, space: original.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
-        let h = CGFloat(original.height)
-        ctx.draw(original, in: CGRect(x: 0, y: 0, width: CGFloat(original.width), height: h))
+        let w = CGFloat(original.width), h = CGFloat(original.height)
+        // y-down, origin at the original's top-left, like the editor.
+        ctx.translateBy(x: 0, y: canvas.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.translateBy(x: -canvas.minX, y: -canvas.minY)
+        let image = CGRect(x: 0, y: 0, width: w, height: h)
+        if canvas != image {
+            ctx.setFillColor(Self.edgeColor(original).cgColor)
+            ctx.fill(canvas)
+        }
+        ctx.saveGState()
         ctx.translateBy(x: 0, y: h)
         ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(original, in: image)
+        ctx.restoreGState()
         draw(shapes, original: original, in: ctx)
         return ctx.makeImage()
+    }
+
+    // MARK: Canvas
+
+    /// Gap kept between a shape that reaches past the original and the edge of the enlarged canvas.
+    var canvasMargin: CGFloat { 12 * scale }
+
+    /// Area of the finished image in the original's pixel space: the original, enlarged to hold
+    /// every shape that reaches past it. Pixelation only shows the original, so it never enlarges.
+    /// `bounds` lets the editor pass its cached shape bounds.
+    public func canvasRect(imageSize: CGSize, shapes: [Annotation], bounds: (Annotation) -> CGRect) -> CGRect {
+        let image = CGRect(origin: .zero, size: imageSize)
+        var canvas = image
+        for a in shapes {
+            if case .pixelate = a.kind { continue }
+            let b = bounds(a)
+            guard !image.contains(b) else { continue }
+            canvas = canvas.union(b.insetBy(dx: -canvasMargin, dy: -canvasMargin))
+        }
+        return canvas.integral
+    }
+
+    /// Average colour of the original's outermost pixels, used to fill an enlarged canvas so it
+    /// reads as a continuation of the screenshot.
+    public static func edgeColor(_ image: CGImage) -> RGBA {
+        let n = 32
+        guard let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data else { return RGBA(1, 1, 1) }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+        let px = data.bindMemory(to: UInt8.self, capacity: n * n * 4)
+        var sum = (r: 0, g: 0, b: 0), count = 0
+        for y in 0..<n {
+            for x in 0..<n where x == 0 || y == 0 || x == n - 1 || y == n - 1 {
+                let i = (y * n + x) * 4
+                sum.r += Int(px[i]); sum.g += Int(px[i + 1]); sum.b += Int(px[i + 2])
+                count += 1
+            }
+        }
+        let c = Double(count) * 255
+        return RGBA(Double(sum.r) / c, Double(sum.g) / c, Double(sum.b) / c)
     }
 
     // MARK: Geometry

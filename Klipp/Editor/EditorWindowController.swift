@@ -144,6 +144,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scroll.backgroundColor = NSColor(white: 0.12, alpha: 1)
         scroll.contentView = CenteringClipView()
         scroll.documentView = canvas.container
+        // A resized window shows more or less around the screenshot; the canvas keeps covering it.
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll.contentView,
+                                               queue: .main) { [weak canvas] _ in
+            MainActor.assumeIsolated { canvas?.viewportChanged() }
+        }
         NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll,
                                                queue: .main) { [weak canvas] _ in
             MainActor.assumeIsolated {
@@ -210,14 +215,19 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     // MARK: Zoom
 
-    /// Fits the image in the window, never above actual size (one image point per screen point).
+    /// Fits the image (with any canvas added past it) in the window, never above actual size, and
+    /// centres it. The padding leaves room around it to start a shape outside the image.
     func fit() {
         guard let scrollView, let canvas else { return }
         let available = scrollView.contentView.frame.size
-        let size = canvas.container.frame.size
-        guard size.width > 0, size.height > 0, available.width > 0 else { return }
-        let m = min(1, (available.width - 40) / size.width, (available.height - 40) / size.height)
+        let target = canvas.canvasFrameInContainer
+        guard target.width > 0, target.height > 0, available.width > 0 else { return }
+        let m = min(1, (available.width - 120) / target.width, (available.height - 120) / target.height)
         setMagnification(max(scrollView.minMagnification, m))
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: target.midX - clip.bounds.width / 2, y: target.midY - clip.bounds.height / 2))
+        scrollView.reflectScrolledClipView(clip)
+        canvas.viewportChanged()
     }
 
     private func setMagnification(_ m: CGFloat) {

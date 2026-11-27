@@ -197,4 +197,43 @@ struct AnnotationTests {
         let doc = AnnotationDocument(scale: 2, shapes: [], crop: CGRect(x: 1, y: 2, width: 3, height: 4))
         #expect(try AnnotationDocument.decode(doc.encoded(), fallbackScale: 1).crop == doc.crop)
     }
+
+    // MARK: Canvas past the image
+
+    @Test func shapesInsideKeepTheCanvasAtImageSize() {
+        let arrow = Annotation(kind: .arrow(from: CGPoint(x: 20, y: 20), to: CGPoint(x: 100, y: 60)), color: red, size: .medium)
+        let r = renderer.canvasRect(imageSize: CGSize(width: 200, height: 120), shapes: [arrow], bounds: renderer.bounds)
+        #expect(r == CGRect(x: 0, y: 0, width: 200, height: 120))
+    }
+
+    @Test func arrowFromOutsideEnlargesTheImageWithTheEdgeColour() {
+        // From 60 px left of the image into it: the result grows to the left and keeps the image in place.
+        let arrow = Annotation(kind: .arrow(from: CGPoint(x: -60, y: 60), to: CGPoint(x: 100, y: 60)), color: red, size: .medium)
+        let canvas = renderer.canvasRect(imageSize: CGSize(width: 200, height: 120), shapes: [arrow], bounds: renderer.bounds)
+        #expect(canvas.minX < -60 && canvas.minY == 0 && canvas.maxX == 200 && canvas.maxY == 120)
+        let out = renderer.flatten([arrow], original: blank(gray: 0.5))!
+        #expect(out.width == Int(canvas.width) && out.height == 120)
+        let dx = Int(-canvas.minX)
+        #expect(pixel(out, 2, 2) == pixel(blank(gray: 0.5), 2, 2), "added area has the edge colour")
+        #expect(pixel(out, dx + 150, 10) == pixel(blank(gray: 0.5), 150, 10), "image is not moved inside")
+        #expect(pixel(out, dx - 40, 60).r > 200 && pixel(out, dx - 40, 60).g < 60, "arrow is drawn outside the image")
+    }
+
+    @Test func pixelateNeverEnlargesTheCanvas() {
+        let px = Annotation(kind: .pixelate(CGRect(x: -50, y: -50, width: 100, height: 100)), color: red, size: .medium)
+        let r = renderer.canvasRect(imageSize: CGSize(width: 200, height: 120), shapes: [px], bounds: renderer.bounds)
+        #expect(r == CGRect(x: 0, y: 0, width: 200, height: 120))
+    }
+
+    @Test func cropWorksOnTheEnlargedCanvas() {
+        let solid = Annotation(kind: .solid(CGRect(x: -40, y: 0, width: 30, height: 30)), color: red, size: .medium)
+        let out = renderer.flatten([solid], original: blank(), crop: CGRect(x: -40, y: 0, width: 30, height: 30))!
+        #expect(out.width == 30 && out.height == 30)
+        #expect(pixel(out, 15, 15).r > 200 && pixel(out, 15, 15).g < 60)
+    }
+
+    @Test func edgeColourIsTheAverageOfTheBorder() {
+        let c = AnnotationRenderer.edgeColor(blank(gray: 1))
+        #expect(c.r > 0.97 && c.g > 0.97 && c.b > 0.97)
+    }
 }

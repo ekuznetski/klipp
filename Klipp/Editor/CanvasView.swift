@@ -46,22 +46,59 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         background.layer?.contents = original
         background.layer?.contentsGravity = .resize
         background.layer?.magnificationFilter = .nearest
-        background.autoresizingMask = [.width, .height]
         container.addSubview(background)
         container.addSubview(self)
-        resize()
+        layoutCanvas()
     }
 
-    /// Frame in points (pixels / scale), bounds in pixels: drawing code works in image pixels while
-    /// the backing store stays at native resolution instead of four times it.
-    private func resize() {
-        let pixels = CGSize(width: original.width, height: original.height)
-        let points = CGSize(width: pixels.width / renderer.scale, height: pixels.height / renderer.scale)
-        container.setFrameSize(points)
-        background.frame = container.bounds
+    /// Area of the finished image in the original's pixel space; grows when shapes reach past the
+    /// screenshot and shrinks back when they no longer do.
+    private(set) var canvasRect = CGRect.null
+    private var imageRect: CGRect { CGRect(x: 0, y: 0, width: original.width, height: original.height) }
+    /// Fill of the canvas past the screenshot, computed once per screenshot when first needed.
+    private var edgeColor: RGBA?
+    /// Room around the canvas, in points at actual size, where a shape can be started.
+    private static let workMargin: CGFloat = 240
+
+    /// The canvas in the scroll view's document, for fitting and centring.
+    var canvasFrameInContainer: CGRect { convert(canvasRect, to: container) }
+
+    /// Frame in points (pixels / scale), bounds in pixels with the origin at the screenshot's
+    /// top-left: drawing code works in image pixels while the backing store stays at native
+    /// resolution. The view covers the canvas plus a working margin and everything visible in the
+    /// window, so a shape can be started anywhere around the screenshot; AppKit backs only the
+    /// visible part, so the size costs no memory. The screenshot stays where it is on screen
+    /// while the canvas changes.
+    private func layoutCanvas() {
+        let canvas = renderer.canvasRect(imageSize: imageRect.size, shapes: model.shapes, bounds: cachedBounds)
+        let clip = canvasRect.isNull ? nil : enclosingScrollView?.contentView
+        var work = canvas.insetBy(dx: -Self.workMargin * renderer.scale, dy: -Self.workMargin * renderer.scale)
+        if let clip { work = work.union(convert(clip.bounds, from: clip)) }
+        work = work.integral
+        guard canvas != canvasRect || work != bounds else { return }
+        let before = clip.map { convert(CGPoint.zero, to: $0) }
+        canvasRect = canvas
+        let s = renderer.scale
+        container.setFrameSize(CGSize(width: work.width / s, height: work.height / s))
+        background.frame = CGRect(x: -work.minX / s, y: -work.minY / s, width: imageRect.width / s, height: imageRect.height / s)
         frame = container.bounds
-        setBoundsSize(pixels)
-        boundsCache.removeAll()
+        setBoundsSize(work.size)
+        setBoundsOrigin(work.origin)
+        if let clip, let before {
+            let after = convert(CGPoint.zero, to: clip)
+            clip.scroll(to: CGPoint(x: clip.bounds.minX + after.x - before.x, y: clip.bounds.minY + after.y - before.y))
+            enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+        needsDisplay = true
+    }
+
+    /// The window was resized, zoomed or the view was centred: cover the visible area again.
+    func viewportChanged() { layoutCanvas() }
+
+    /// After every change to the shapes: the canvas follows them, then autosave and the toolbar.
+    private func changed() {
+        layoutCanvas()
+        onChange?()
     }
 
     /// bounds(_:) rebuilds a pen outline, which is costly for long strokes; cached per shape value.
@@ -86,14 +123,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override var isOpaque: Bool { false }
 
     /// Handles and outlines are sized in screen points, so they change with zoom.
-    func zoomChanged() { needsDisplay = true }
+    func zoomChanged() { layoutCanvas(); needsDisplay = true }
 
     func load(original: CGImage, document: AnnotationDocument) {
         commitText()
         self.original = original
         renderer = AnnotationRenderer(scale: document.scale)
         model = EditorModel(shapes: document.shapes, crop: document.crop)
-        resize()
+        boundsCache.removeAll()
+        edgeColor = nil
+        canvasRect = .null
+        layoutCanvas()
         background.layer?.contents = original
         selectionChanged()
         needsDisplay = true
@@ -105,6 +145,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if canvasRect != imageRect {
+            // The canvas past the screenshot, filled like the saved image.
+            let fill = edgeColor ?? AnnotationRenderer.edgeColor(original)
+            edgeColor = fill
+            ctx.setFillColor(fill.cgColor)
+            ctx.addRect(canvasRect)
+            ctx.addRect(imageRect)
+            ctx.fillPath(using: .evenOdd)
+        }
         for a in model.shapes where a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
@@ -308,6 +357,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             }
         case nil: break
         }
+        // A shape dragged past the canvas enlarges it while dragging.
+        layoutCanvas()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -323,7 +374,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 model.setCrop(nil)
             }
             needsDisplay = true
-            onChange?()
+            changed()
             return
         }
         if case .marquee(let start, let current, _)? = drag {
@@ -336,7 +387,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         model.endLive()
         if case .creating(let id, _)? = drag { invalidate([id]) }
-        onChange?()
+        changed()
     }
 
     /// A click without a drag must not leave an invisible shape behind (a pen click is a dot, kept).
@@ -389,7 +440,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if let size { a.size = size }
         }
         invalidate(before.map { Optional($0.id) }, extra: before)
-        onChange?()
+        changed()
     }
 
     func deleteSelection() {
@@ -398,7 +449,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         model.delete(model.selection)
         invalidate([UUID?](), extra: gone)
         selectionChanged()
-        onChange?()
+        changed()
     }
 
     /// Removes every annotation (one undo step).
@@ -409,7 +460,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         model.setCrop(nil)
         needsDisplay = true
         selectionChanged()
-        onChange?()
+        changed()
     }
 
     @objc override func selectAll(_ sender: Any?) {
@@ -429,7 +480,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let before = model.selectedShapes
             model.nudgeSelection(by: d)
             invalidate(before.map { Optional($0.id) }, extra: before)
-            onChange?()
+            changed()
         default:
             // Physical keys, so the shortcuts work in any keyboard layout (letters differ in Russian).
             let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate, 8: .crop]
@@ -443,8 +494,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     var onToolKey: ((Tool) -> Void)?
 
-    @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); onChange?() }
-    @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); onChange?() }
+    @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); changed() }
+    @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); changed() }
     @objc func delete(_ sender: Any?) { deleteSelection() }
     /// With shapes selected, Cmd+C copies the shapes (to paste into this or another screenshot);
     /// otherwise it copies the image with annotations.
@@ -462,7 +513,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         model.insert(shapes.map { $0.moved(by: offset) })
         needsDisplay = true
         selectionChanged()
-        onChange?()
+        changed()
     }
 
     @objc func duplicate(_ sender: Any?) {
@@ -470,7 +521,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         model.duplicateSelection(offset: CGVector(dx: 12 * renderer.scale, dy: 12 * renderer.scale))
         needsDisplay = true
         selectionChanged()
-        onChange?()
+        changed()
     }
 
     static let shapesType = NSPasteboard.PasteboardType("com.ekuznetski.klipp.shapes")
@@ -578,7 +629,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         needsDisplay = true
         window?.makeFirstResponder(self)
         selectionChanged()
-        onChange?()
+        changed()
     }
 }
 
