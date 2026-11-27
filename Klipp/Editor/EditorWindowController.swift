@@ -202,7 +202,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             self?.scheduleSave()
         }
         canvas.onSelectionChange = { [weak toolbar] a in if let a { toolbar?.show(color: a.color, size: a.size) } }
-        canvas.onCopy = { [weak self] in self?.copyFlattened() }
+        // Cmd+C (or Ctrl+C) with no shapes selected copies the image and closes the editor.
+        canvas.onCopy = { [weak self] in
+            self?.copyFlattened()
+            self?.window?.performClose(nil)
+        }
         canvas.onClose = { [weak w] in w?.performClose(nil) }
 
         let right = NSStackView(views: [toolbar, scroll])

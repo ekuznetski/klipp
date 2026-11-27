@@ -50,7 +50,8 @@ Klipp asks for two permissions, each once:
 | C | Crop (click without dragging removes the crop) |
 | Arrow keys | Move the selected shapes by 1 point, with Shift by 10 |
 | Delete | Delete the selected shapes |
-| Cmd+D, Cmd+C, Cmd+V | Duplicate, copy, paste shapes (Cmd+C without a selection copies the image) |
+| Cmd+D, Cmd+C, Cmd+V | Duplicate, copy, paste shapes |
+| Cmd+C or Ctrl+C with nothing selected | Copy the image and close the window |
 | Cmd+Z, Shift+Cmd+Z | Undo, redo |
 | Cmd+=, Cmd+-, Cmd+0, Cmd+9 | Zoom in, out, actual size, fit (also pinch or Cmd+scroll) |
 | Esc | Deselect, then close the window |

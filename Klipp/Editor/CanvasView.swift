@@ -503,6 +503,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
+        case 8 where event.modifierFlags.contains(.control): copy(nil)  // Ctrl+C, same as Cmd+C
         case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
         case 51, 117: deleteSelection()
         case 123...126 where !model.selection.isEmpty:
