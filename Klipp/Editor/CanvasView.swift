@@ -210,14 +210,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override var isOpaque: Bool { false }
 
     /// Handles and outlines are sized in screen points, so they change with zoom.
-    /// Zooming in goes towards the cursor; zooming out centres an image that fits the window again.
+    /// Zooming, in or out, stays around the cursor; only opening, Fit and resizing the window centre.
     func zoomChanged() {
-        let m = enclosingScrollView?.magnification ?? 1
-        layoutCanvas(recenter: m < lastMagnification)
-        lastMagnification = m
+        layoutCanvas(recenter: false)
         needsDisplay = true
     }
-    private var lastMagnification: CGFloat = 1
 
     func load(original: CGImage, document: AnnotationDocument) {
         commitText()
@@ -836,6 +833,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 switch shape {
                 case .rectangle(let r): a.kind = .rectangle(r)
                 case .ellipse(let r): a.kind = .ellipse(r)
+                case .rotatedEllipse(let c, let radii, let angle):
+                    // A tilted ellipse stays a pen stroke, redrawn as a clean ellipse in the same style.
+                    if case .pen(_, let style, let strength, let version) = a.kind {
+                        a.kind = .pen(points: ShapeRecognizer.ellipsePoints(center: c, radii: radii, angle: angle, spacing: 3 * self.renderer.scale),
+                                      style: style, strength: strength, penVersion: version)
+                    }
                 }
             }
             shapeSnapped = true

@@ -31,4 +31,25 @@ struct ShapeRecognizerTests {
         let corner = (0..<20).map { CGPoint(x: CGFloat($0) * 10, y: 0) } + (0..<20).map { CGPoint(x: 200, y: CGFloat($0) * 10) }
         #expect(ShapeRecognizer.recognize(corner) == nil)
     }
+
+    @Test func anOvalDrawnPastItsStartIsStillAnEllipse() {
+        // One and a quarter loops: the end is far from the start.
+        let pts = (0...80).map { i -> CGPoint in
+            let a = Double(i) / 64 * 2 * .pi
+            return CGPoint(x: 200 * cos(a) + wobble(i), y: 90 * sin(a) + wobble(i + 1))
+        }
+        guard case .ellipse? = ShapeRecognizer.recognize(pts) else { Issue.record("overshoot not recognised"); return }
+    }
+
+    @Test func aTiltedOvalIsATiltedEllipse() {
+        let tilt = 0.5
+        let pts = (0...64).map { i -> CGPoint in
+            let a = Double(i) / 64 * 2 * .pi
+            let x = 200 * cos(a), y = 80 * sin(a)
+            return CGPoint(x: x * cos(tilt) - y * sin(tilt) + wobble(i), y: x * sin(tilt) + y * cos(tilt) + wobble(i + 3))
+        }
+        guard case .rotatedEllipse(_, let radii, let angle)? = ShapeRecognizer.recognize(pts) else { Issue.record("tilted not recognised"); return }
+        #expect(abs(radii.width - 200) < 10 && abs(radii.height - 80) < 10)
+        #expect(abs(angle - CGFloat(tilt)) < 0.05)
+    }
 }
