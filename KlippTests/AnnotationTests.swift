@@ -233,9 +233,17 @@ struct AnnotationTests {
         #expect(pixel(out, 15, 15).r > 200 && pixel(out, 15, 15).g < 60)
     }
 
-    @Test func edgeColourIsTheAverageOfTheBorder() {
-        let c = AnnotationRenderer.edgeColor(blank(gray: 1))
-        #expect(c.r > 0.97 && c.g > 0.97 && c.b > 0.97)
+    @Test func edgeColourIsTheMostCommonBorderColourNotTheAverage() {
+        // A grey image with a white line touching the left edge: the fill must be the grey.
+        let ctx = CGContext(data: nil, width: 100, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 60))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 20, width: 100, height: 10))
+        let c = AnnotationRenderer.edgeColor(ctx.makeImage()!).components!
+        #expect(abs(c[0] - 0.1) < 0.01 && abs(c[1] - 0.1) < 0.01 && abs(c[2] - 0.1) < 0.01)
     }
 
     @Test func finishedImagesHaveTransparentRoundedCorners() {

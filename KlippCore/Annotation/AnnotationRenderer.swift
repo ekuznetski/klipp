@@ -103,7 +103,7 @@ public struct AnnotationRenderer: Sendable {
         ctx.clip()
         let image = CGRect(x: 0, y: 0, width: w, height: h)
         if !image.contains(area) {
-            ctx.setFillColor(Self.edgeColor(original).cgColor)
+            ctx.setFillColor(Self.edgeColor(original))
             ctx.fill(area)
         }
         ctx.saveGState()
@@ -144,27 +144,31 @@ public struct AnnotationRenderer: Sendable {
         return canvas.integral
     }
 
-    /// Average colour of the original's outermost pixels, used to fill an enlarged canvas so it
-    /// reads as a continuation of the screenshot.
-    public static func edgeColor(_ image: CGImage) -> RGBA {
-        let n = 32
-        guard let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = ctx.data else { return RGBA(1, 1, 1) }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
-        let px = data.bindMemory(to: UInt8.self, capacity: n * n * 4)
-        var sum = (r: 0, g: 0, b: 0), count = 0
-        for y in 0..<n {
-            for x in 0..<n where x == 0 || y == 0 || x == n - 1 || y == n - 1 {
-                let i = (y * n + x) * 4
-                sum.r += Int(px[i]); sum.g += Int(px[i + 1]); sum.b += Int(px[i + 2])
-                count += 1
+    /// The most common colour of the original's outermost pixels (its background, not an average
+    /// tinted by text or lines touching the edge), in the original's own colour space so the
+    /// enlarged canvas continues it without a seam.
+    public static func edgeColor(_ image: CGImage) -> CGColor {
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        let w = image.width, h = image.height
+        let strips = [CGRect(x: 0, y: 0, width: w, height: 1), CGRect(x: 0, y: h - 1, width: w, height: 1),
+                      CGRect(x: 0, y: 0, width: 1, height: h), CGRect(x: w - 1, y: 0, width: 1, height: h)]
+        var counts: [UInt32: Int] = [:]
+        for strip in strips {
+            guard let part = image.cropping(to: strip) else { continue }
+            let pw = part.width, ph = part.height
+            guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                  let data = ctx.data else { continue }
+            ctx.draw(part, in: CGRect(x: 0, y: 0, width: pw, height: ph))
+            let px = data.bindMemory(to: UInt8.self, capacity: pw * ph * 4)
+            for i in 0..<(pw * ph) {
+                let key = UInt32(px[i * 4]) << 16 | UInt32(px[i * 4 + 1]) << 8 | UInt32(px[i * 4 + 2])
+                counts[key, default: 0] += 1
             }
         }
-        let c = Double(count) * 255
-        return RGBA(Double(sum.r) / c, Double(sum.g) / c, Double(sum.b) / c)
+        let key = counts.max { $0.value < $1.value }?.key ?? 0xFFFFFF
+        let components: [CGFloat] = [CGFloat(key >> 16 & 0xFF) / 255, CGFloat(key >> 8 & 0xFF) / 255, CGFloat(key & 0xFF) / 255, 1]
+        return CGColor(colorSpace: space, components: components) ?? CGColor(gray: 1, alpha: 1)
     }
 
     // MARK: Geometry

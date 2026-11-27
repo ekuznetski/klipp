@@ -65,7 +65,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private(set) var canvasRect = CGRect.null
     private var imageRect: CGRect { CGRect(x: 0, y: 0, width: original.width, height: original.height) }
     /// Fill of the canvas past the screenshot, computed once per screenshot when first needed.
-    private var edgeColor: RGBA?
+    private var edgeColor: CGColor?
     /// Room around the canvas, in points at actual size, where a shape can be started.
     private static let workMargin: CGFloat = 240
 
@@ -95,7 +95,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if canvas != imageRect {
             let fill = edgeColor ?? AnnotationRenderer.edgeColor(original)
             edgeColor = fill
-            background.layer?.backgroundColor = fill.cgColor
+            background.layer?.backgroundColor = fill
         } else {
             background.layer?.backgroundColor = nil
         }
