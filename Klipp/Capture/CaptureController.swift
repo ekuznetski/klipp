@@ -37,7 +37,8 @@ final class CaptureController {
             let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
             MainActor.assumeIsolated {
                 guard pid != ProcessInfo.processInfo.processIdentifier else { return }
-                if self?.isCapturing == true { self?.close() }
+                // The user chose that app: it keeps the focus, no restore over it.
+                if self?.isCapturing == true { self?.close(restoreFocus: false) }
             }
         }
     }
@@ -153,7 +154,8 @@ final class CaptureController {
     }
 
     /// `captured`: a selection was taken (not cancelled), so the editor may open for it.
-    private func close(captured: Bool = false) {
+    /// `restoreFocus`: false when the close comes from another app being activated.
+    private func close(captured: Bool = false, restoreFocus: Bool = true) {
         session += 1
         // close(), not orderOut(): AppKit keeps ordered-out windows in its window list, and each
         // overlay holds a full display frame (about 60 MB on a 5K screen).
@@ -170,7 +172,7 @@ final class CaptureController {
         if let app = previousApp {
             previousApp = nil
             let opensEditor = captured && CaptureSettings.openEditorAfterCapture
-            if !opensEditor {
+            if restoreFocus && !opensEditor {
                 Log.capture.info("focus back to \(app.localizedName ?? "?", privacy: .public)")
                 app.activate()
             }
