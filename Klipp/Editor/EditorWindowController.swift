@@ -159,11 +159,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             canvas?.zoomChanged()
             if let m = self?.scrollView?.magnification { self?.toolbar?.setZoom(m) }
         }
-        // Scroll bars only when there is something to scroll (a zoomed-in image).
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
+        // No scroll bars: a zoomed-in image moves with the trackpad or wheel. Scroll bars that come
+        // and go also change the visible size, which made the canvas relayout back and forth.
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
         scroll.allowsMagnification = true
         scroll.minMagnification = 0.05
         scroll.maxMagnification = 16

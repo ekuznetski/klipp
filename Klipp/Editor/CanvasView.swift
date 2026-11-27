@@ -182,7 +182,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// After every change to the shapes: the canvas follows them, then autosave and the toolbar.
     private func changed() {
-        layoutCanvas()
+        // Edits never move the image on screen.
+        layoutCanvas(recenter: false)
         onChange?()
     }
 
@@ -209,7 +210,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override var isOpaque: Bool { false }
 
     /// Handles and outlines are sized in screen points, so they change with zoom.
-    func zoomChanged() { layoutCanvas(); needsDisplay = true }
+    /// Zooming in goes towards the cursor; zooming out centres an image that fits the window again.
+    func zoomChanged() {
+        let m = enclosingScrollView?.magnification ?? 1
+        layoutCanvas(recenter: m < lastMagnification)
+        lastMagnification = m
+        needsDisplay = true
+    }
+    private var lastMagnification: CGFloat = 1
 
     func load(original: CGImage, document: AnnotationDocument) {
         commitText()
