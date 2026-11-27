@@ -113,19 +113,28 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// window, so a shape can be started anywhere around the screenshot; AppKit backs only the
     /// visible part, so the size costs no memory. The screenshot stays where it is on screen
     /// while the canvas changes.
-    private func layoutCanvas() {
+    /// `recenter`: an image that fits the window is centred in it (after edits, zooms, resizes).
+    /// While a shape is being dragged it stays put instead, or it would move from under the mouse.
+    private func layoutCanvas(recenter: Bool = true) {
         let canvas = renderer.canvasRect(imageSize: imageRect.size, shapes: model.shapes, bounds: cachedBounds)
         let clip = canvasRect.isNull ? nil : enclosingScrollView?.contentView
         let margin = Self.workMargin * renderer.scale
         var work: CGRect
+        var fits = (x: false, y: false)
         if let clip {
             // Covers what the window shows, so a shape can start anywhere in it. The margin past the
             // canvas is added only along an axis where the canvas does not fit: a fitted image
             // scrolls nowhere, a zoomed one scrolls to its edges plus room for a caption outside.
             let visible = convert(clip.bounds, from: clip)
             work = canvas.union(visible)
-            if canvas.width > visible.width { work = work.insetBy(dx: -margin, dy: 0) }
-            if canvas.height > visible.height { work = work.insetBy(dx: 0, dy: -margin) }
+            fits = (canvas.width <= visible.width, canvas.height <= visible.height)
+            if !fits.x { work = work.insetBy(dx: -margin, dy: 0) }
+            if !fits.y { work = work.insetBy(dx: 0, dy: -margin) }
+            if recenter {
+                // Exactly the window along a fitting axis, with the canvas in its middle.
+                if fits.x { work.origin.x = canvas.midX - visible.width / 2; work.size.width = visible.width }
+                if fits.y { work.origin.y = canvas.midY - visible.height / 2; work.size.height = visible.height }
+            }
         } else {
             work = canvas.insetBy(dx: -margin, dy: -margin)
         }
@@ -155,8 +164,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         setBoundsSize(work.size)
         setBoundsOrigin(work.origin)
         if let clip, let before {
+            // Keep the image where it was on screen, except along an axis being centred: there the
+            // document is exactly the window, so it starts at the window's edge.
             let after = convert(CGPoint.zero, to: clip)
-            clip.scroll(to: CGPoint(x: clip.bounds.minX + after.x - before.x, y: clip.bounds.minY + after.y - before.y))
+            var origin = CGPoint(x: clip.bounds.minX + after.x - before.x, y: clip.bounds.minY + after.y - before.y)
+            if recenter, fits.x { origin.x = 0 }
+            if recenter, fits.y { origin.y = 0 }
+            clip.scroll(to: origin)
             enclosingScrollView?.reflectScrolledClipView(clip)
         }
         needsDisplay = true
@@ -448,7 +462,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 let pad = renderer.lineWidth(a) * 3 + 4
                 setNeedsDisplay(CGRect(x: min(last.x, p.x), y: min(last.y, p.y), width: abs(p.x - last.x), height: abs(p.y - last.y))
                     .insetBy(dx: -pad, dy: -pad).insetBy(dx: -40 * renderer.scale, dy: -40 * renderer.scale))
-                layoutCanvas()
+                layoutCanvas(recenter: false)
                 return
             }
             // The highlighter also straightens when held still; moving on restarts the wait.
@@ -527,7 +541,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case nil: break
         }
         // A shape dragged past the canvas enlarges it while dragging.
-        layoutCanvas()
+        layoutCanvas(recenter: false)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -839,7 +853,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             default: break
             }
         }
-        layoutCanvas()
+        layoutCanvas(recenter: false)
     }
 
     /// Shift or Alt pressed or released while drawing: apply it at once, without a mouse move.
@@ -883,7 +897,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             case .text, .counter: break
             }
         }
-        layoutCanvas()
+        layoutCanvas(recenter: false)
     }
 
     // MARK: Text editing
