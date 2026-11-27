@@ -17,7 +17,7 @@ public struct AnnotationRenderer: Sendable {
     /// Space around a text inside its background: more at the sides than above and below.
     var textPaddingX: CGFloat { 7 * scale }
     var textPaddingY: CGFloat { 3 * scale }
-    var pixelBlock: CGFloat { 8 * scale }
+    var pixelBlock: CGFloat { max(8 * scale, 1) }
 
     // MARK: Drawing
 

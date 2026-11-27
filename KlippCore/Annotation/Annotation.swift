@@ -29,15 +29,16 @@ public struct RGBA: Codable, Equatable, Hashable, Sendable {
 
     public init?(hex: String) {
         let s = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        guard s.count == 6, s.allSatisfy(\.isHexDigit), let v = UInt32(s, radix: 16) else { return nil }
         self.init(Double(v >> 16 & 0xFF) / 255, Double(v >> 8 & 0xFF) / 255, Double(v & 0xFF) / 255)
     }
 
     /// The sRGB colour of one pixel of `image` (top-left origin), or nil outside it.
     public static func pixel(_ image: CGImage, at p: CGPoint) -> RGBA? {
+        // Compare before converting: Int() traps on NaN, infinity and huge values.
+        guard p.x >= 0, p.y >= 0, p.x < CGFloat(image.width), p.y < CGFloat(image.height) else { return nil }
         let x = Int(p.x.rounded(.down)), y = Int(p.y.rounded(.down))
-        guard x >= 0, y >= 0, x < image.width, y < image.height,
-              let one = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+        guard let one = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
               let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
