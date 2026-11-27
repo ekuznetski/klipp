@@ -187,6 +187,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onColor = { [weak canvas] c in canvas?.apply(color: c) }
         // The eyedropper: the colour becomes current and goes into the custom swatch, its HEX to the
         // clipboard, and the tool used before comes back.
+        // Entering crop mode shows the whole image; leaving it shows only the crop. Refit either way.
+        canvas.onCropModeChange = { [weak self] _ in self?.fit(animated: true) }
         canvas.onPickColor = { [weak canvas, weak toolbar] c in
             guard let canvas else { return }
             toolbar?.setCustom(c)
@@ -256,7 +258,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     func fit(animated: Bool = false) {
         guard let scrollView, let canvas else { return }
         let available = scrollView.contentView.frame.size
-        let target = canvas.canvasFrameInContainer
+        let target = canvas.visibleFrameInContainer
         guard target.width > 0, target.height > 0, available.width > 0 else { return }
         // The padding leaves room around the image to start a shape outside it; never above actual
         // size: the area to fit is at least what one window of the image shows at 100%.

@@ -13,8 +13,23 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var tool: Tool = .arrow {
         didSet {
             if tool == .eyedropper, oldValue != .eyedropper { toolBeforeEyedropper = oldValue }
+            if tool == .crop, oldValue != .crop { toolBeforeCrop = oldValue }
+            if (tool == .crop) != (oldValue == .crop) {
+                // Entering crop mode shows the whole image with the frame; leaving it applies the crop.
+                needsDisplay = true
+                onCropModeChange?(tool == .crop)
+            }
             if oldValue == .eyedropper || tool == .eyedropper { setNeedsDisplay(sampleRect); sampleRect = .null }
         }
+    }
+    /// Enter or Esc in crop mode returns to the tool used before it.
+    private(set) var toolBeforeCrop: Tool = .arrow
+    /// Crop mode entered (true) or left, applying the crop (false); the window refits the view.
+    var onCropModeChange: ((Bool) -> Void)?
+    /// What the view shows: the crop once applied, otherwise the whole canvas.
+    var visibleFrameInContainer: CGRect {
+        if tool != .crop, let crop = model.crop { return convert(crop.standardized, to: container) }
+        return canvasFrameInContainer
     }
     /// The eyedropper hands back to the tool used before it.
     private(set) var toolBeforeEyedropper: Tool = .arrow
@@ -38,6 +53,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case moving(last: CGPoint)
         case marquee(start: CGPoint, current: CGPoint, base: Set<UUID>)
         case cropping(start: CGPoint)
+        case cropMove(last: CGPoint)
+        /// `edges`: which sides follow the mouse (minX, minY, maxX, maxY), from the crop at mouse-down.
+        case cropResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
         case handle(UUID, Handle, anchor: CGPoint)
     }
     private enum Handle { case arrowStart, arrowEnd, corner(Int), tail, tailBase }
@@ -195,17 +213,34 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             renderer.drawTextBackground(editing, in: ctx)
         }
         ctx.restoreGState()
-        if let crop = model.crop {
-            // Outside the crop is dimmed, not hidden, so the crop can be widened again.
-            let path = CGMutablePath()
-            path.addRect(bounds)
-            path.addRect(crop.standardized)
-            ctx.addPath(path)
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.6).cgColor)
-            ctx.fillPath(using: .evenOdd)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
-            ctx.setLineWidth(pixelsPerScreenPoint)
-            ctx.stroke(crop.standardized)
+        if let crop = model.crop?.standardized {
+            if tool == .crop {
+                // Crop mode: the whole image, outside the frame dimmed, with handles to adjust it.
+                let path = CGMutablePath()
+                path.addRect(bounds)
+                path.addRect(crop)
+                ctx.addPath(path)
+                ctx.setFillColor(NSColor.black.withAlphaComponent(0.6).cgColor)
+                ctx.fillPath(using: .evenOdd)
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+                ctx.setLineWidth(pixelsPerScreenPoint)
+                ctx.stroke(crop)
+                for (point, _) in cropHandles(crop) {
+                    let r = CGRect(x: point.x - handleSize / 2, y: point.y - handleSize / 2, width: handleSize, height: handleSize)
+                    ctx.setFillColor(NSColor.white.cgColor)
+                    ctx.fill(r)
+                    ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.5).cgColor)
+                    ctx.stroke(r)
+                }
+            } else {
+                // Applied: only the cropped part shows, rounded like the finished image.
+                let path = CGMutablePath()
+                path.addRect(bounds)
+                path.addPath(renderer.roundedOutline(crop))
+                ctx.addPath(path)
+                ctx.setFillColor(Self.surroundColor)
+                ctx.fillPath(using: .evenOdd)
+            }
         }
         for a in model.selectedShapes where a.id != editingTextID { drawSelection(a, withHandles: model.selection.count == 1, in: ctx) }
         drawSample(in: ctx)
@@ -218,6 +253,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.fill(r)
             ctx.stroke(r)
         }
+    }
+
+    /// The editor's background around the image (the scroll view's colour).
+    static let surroundColor = NSColor(white: 0.12, alpha: 1).cgColor
+
+    /// Crop handles: corners, then the middle of each side, with the sides each one moves.
+    private func cropHandles(_ r: CGRect) -> [(CGPoint, (Bool, Bool, Bool, Bool))] {
+        [(CGPoint(x: r.minX, y: r.minY), (true, true, false, false)), (CGPoint(x: r.maxX, y: r.minY), (false, true, true, false)),
+         (CGPoint(x: r.maxX, y: r.maxY), (false, false, true, true)), (CGPoint(x: r.minX, y: r.maxY), (true, false, false, true)),
+         (CGPoint(x: r.midX, y: r.minY), (false, true, false, false)), (CGPoint(x: r.maxX, y: r.midY), (false, false, true, false)),
+         (CGPoint(x: r.midX, y: r.maxY), (false, false, false, true)), (CGPoint(x: r.minX, y: r.midY), (true, false, false, false))]
     }
 
     private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
@@ -312,6 +358,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         if tool == .crop {
             setSelection([])
+            if let crop = model.crop?.standardized {
+                if let h = cropHandles(crop).first(where: { hypot($0.0.x - p.x, $0.0.y - p.y) <= handleSize }) {
+                    drag = .cropResize(from: crop, edges: h.1)
+                    return
+                }
+                if crop.contains(p) { drag = .cropMove(last: p); return }
+            }
             drag = .cropping(start: p)
             return
         }
@@ -387,8 +440,27 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             invalidate(moved.map { Optional($0.id) }, extra: moved)
             drag = .moving(last: p)
         case .cropping(let start)?:
-            let r = Self.rect(start, p).intersection(bounds)
+            let r = Self.rect(start, p).intersection(canvasRect)
             model.previewCrop(r.isNull ? nil : r)
+            needsDisplay = true
+        case .cropMove(let last)?:
+            guard let crop = model.crop?.standardized else { break }
+            // Moved as a whole, kept inside the canvas.
+            var r = crop.offsetBy(dx: p.x - last.x, dy: p.y - last.y)
+            r.origin.x = min(max(r.minX, canvasRect.minX), canvasRect.maxX - r.width)
+            r.origin.y = min(max(r.minY, canvasRect.minY), canvasRect.maxY - r.height)
+            model.previewCrop(r)
+            needsDisplay = true
+            drag = .cropMove(last: CGPoint(x: last.x + r.minX - crop.minX, y: last.y + r.minY - crop.minY))
+        case .cropResize(let from, let edges)?:
+            let q = CGPoint(x: min(max(p.x, canvasRect.minX), canvasRect.maxX), y: min(max(p.y, canvasRect.minY), canvasRect.maxY))
+            var x0 = from.minX, y0 = from.minY, x1 = from.maxX, y1 = from.maxY
+            if edges.0 { x0 = q.x }
+            if edges.1 { y0 = q.y }
+            if edges.2 { x1 = q.x }
+            if edges.3 { y1 = q.y }
+            // Dragging past the opposite side flips the frame instead of collapsing it.
+            model.previewCrop(CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0)))
             needsDisplay = true
         case .marquee(let start, let current, let base)?:
             setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
@@ -431,6 +503,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         holdTimer = nil
         penStraight = false
         duplicateOnDrag = false
+        if case .cropMove? = drag { model.endLive(); changed(); return }
+        if case .cropResize? = drag {
+            if let crop = model.crop, crop.width < 4 * renderer.scale || crop.height < 4 * renderer.scale {
+                model.cancelLive()
+            } else {
+                model.endLive()
+            }
+            needsDisplay = true
+            changed()
+            return
+        }
         if case .cropping? = drag {
             // A click without a drag removes the crop.
             if let crop = model.crop, crop.width >= 4 * renderer.scale, crop.height >= 4 * renderer.scale {
@@ -538,6 +621,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 8 where event.modifierFlags.contains(.control): copy(nil)  // Ctrl+C, same as Cmd+C
+        case 36 where tool == .crop, 76 where tool == .crop, 53 where tool == .crop:
+            onToolKey?(toolBeforeCrop)  // Enter or Esc applies the crop
         case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
         case 51, 117: deleteSelection()
         case 123...126 where !model.selection.isEmpty:
