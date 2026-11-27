@@ -174,7 +174,9 @@ final class CaptureController {
             let opensEditor = captured && CaptureSettings.openEditorAfterCapture
             if restoreFocus && !opensEditor {
                 Log.capture.info("focus back to \(app.localizedName ?? "?", privacy: .public)")
-                app.activate()
+                // All its windows, not only the key one: Klipp's activation raised every Klipp window
+                // (an editor open in the background), which must not stay above this app's windows.
+                app.activate(options: [.activateAllWindows])
             }
         }
     }
