@@ -59,6 +59,7 @@ final class CaptureOverlayView: NSView {
     private let frozenLayer = CALayer()
     private let dimLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
+    private let borderShade = CAShapeLayer()
     private let sizeLabel = CATextLayer()
     private let guideShade = CAShapeLayer()
     private let guideLine = CAShapeLayer()
@@ -94,10 +95,16 @@ final class CaptureOverlayView: NSView {
         dimLayer.isHidden = !CaptureSettings.dimWhileSelecting
         root.addSublayer(dimLayer)
 
-        borderLayer.fillColor = nil
-        borderLayer.strokeColor = NSColor.white.cgColor
-        borderLayer.lineWidth = 1
-        root.addSublayer(borderLayer)
+        // Selection and window border: black and white dashes alternate, so it shows on any
+        // background, with or without the dim.
+        for (layer, color, phase) in [(borderShade, NSColor.black, 4.0), (borderLayer, NSColor.white, 0.0)] {
+            layer.fillColor = nil
+            layer.strokeColor = color.cgColor
+            layer.lineWidth = 1
+            layer.lineDashPattern = [4, 4]
+            layer.lineDashPhase = phase
+            root.addSublayer(layer)
+        }
 
         // Dashed guide lines through the cursor across the whole screen: white and black dashes
         // alternate, so they show on any background.
@@ -257,7 +264,9 @@ final class CaptureOverlayView: NSView {
         path.addRect(bounds)
         if let highlight { path.addRect(highlight) }
         dimLayer.path = path
-        borderLayer.path = highlight.map { CGPath(rect: $0.insetBy(dx: -0.5, dy: -0.5), transform: nil) }
+        let border = highlight.map { CGPath(rect: $0.insetBy(dx: -0.5, dy: -0.5), transform: nil) }
+        borderLayer.path = border
+        borderShade.path = border
 
         guard let highlight, let window = self.window else { sizeLabel.isHidden = true; return }
         let scale = image.map { CGFloat($0.width) / bounds.width } ?? window.backingScaleFactor
