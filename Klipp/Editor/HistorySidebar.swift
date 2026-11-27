@@ -12,6 +12,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     var onDelete: (([CaptureRecord]) -> Void)?
     var onCopy: (([CaptureRecord]) -> Void)?
     var onCopyText: ((CaptureRecord) -> Void)?
+    var onStitch: (([CaptureRecord], Stitch.Direction) -> Void)?
 
     private let table = DeletableTable()
     /// Finds screenshots by the text on them, their captions and the app or window they came from.
@@ -260,6 +261,12 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         }
         add(several ? "Copy \(targets.count) Screenshots" : "Copy") { [weak self] in self?.onCopy?(targets) }
         if !several { add("Copy Text") { [weak self] in self?.onCopyText?(targets[0]) } }
+        if several {
+            // Oldest first, as the steps happened.
+            let ordered = targets.sorted { $0.date < $1.date }
+            add("Stitch Top to Bottom") { [weak self] in self?.onStitch?(ordered, .vertical) }
+            add("Stitch Side by Side") { [weak self] in self?.onStitch?(ordered, .horizontal) }
+        }
         add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets.map(\.pngURL)) }
         menu.addItem(.separator())
         add(several ? "Move \(targets.count) to Trash" : "Move to Trash") { [weak self] in self?.onDelete?(targets) }

@@ -206,6 +206,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         history.onSelect = { [weak self] record in self?.open(record, keepFocus: true) }
         history.onDelete = { [weak self] records in records.forEach { self?.trash($0) } }
         history.onCopy = { [weak self] records in self?.copy(records) }
+        history.onStitch = { [weak self] records, direction in self?.stitch(records, direction) }
         history.onCopyText = { [weak self] record in
             guard let image = Self.loadImage(record.pngURL) else { return }
             self?.copyRecognizedText(of: image, region: nil)
@@ -482,6 +483,35 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         } else {
             Clipboard.write(files: records.map(\.pngURL))
             toast("Copied \(records.count) screenshots")
+        }
+    }
+
+    /// Joins the screenshots into a new one in the history and opens it (which also copies it).
+    private func stitch(_ records: [CaptureRecord], _ direction: Stitch.Direction) {
+        let store = self.store
+        saveQueue.async {
+            let images = records.compactMap { Self.loadImage($0.pngURL) }
+            let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+            guard images.count == records.count,
+                  let joined = Stitch.join(images, direction: direction, gap: 24, background: white) else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.toast("Could not join these screenshots") } }
+                return
+            }
+            let png = PNGJob.encode(joined, scale: Self.scale(of: records[0].pngURL))
+            let saved = Result { try store.save(png: png, original: png, date: Date()) }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let editor = EditorWindowController.shared
+                switch saved {
+                case .success(let record):
+                    Log.editor.notice("stitched \(records.count, privacy: .public) into \(record.name, privacy: .public) \(joined.width, privacy: .public)x\(joined.height, privacy: .public)")
+                    TextIndex.shared.index(record)
+                    editor.historyChanged()
+                    editor.open(record)
+                case .failure(let error):
+                    Log.editor.error("stitch save failed: \(error.localizedDescription, privacy: .public)")
+                    editor.toast("Could not save the joined image")
+                }
+            } }
         }
     }
 
