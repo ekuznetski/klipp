@@ -9,10 +9,12 @@ func render(_ px: Int) -> Data {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let rect = CGRect(x: 0, y: 0, width: 512, height: 512)
-    let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 40, dy: 40), xRadius: 96, yRadius: 96)
-    NSGradient(starting: NSColor(srgbRed: 1, green: 0.36, blue: 0.29, alpha: 1),
-               ending: NSColor(srgbRed: 0.86, green: 0.16, blue: 0.2, alpha: 1))?.draw(in: shape, angle: -90)
-    let config = NSImage.SymbolConfiguration(pointSize: 240, weight: .semibold).applying(.init(paletteColors: [.white]))
+    // macOS icon grid: the rounded square is about 80% of the canvas.
+    let body = rect.insetBy(dx: 50, dy: 50)
+    let shape = NSBezierPath(roundedRect: body, xRadius: body.width * 0.225, yRadius: body.width * 0.225)
+    NSGradient(starting: NSColor(srgbRed: 1, green: 0.42, blue: 0.33, alpha: 1),
+               ending: NSColor(srgbRed: 0.84, green: 0.13, blue: 0.2, alpha: 1))?.draw(in: shape, angle: -90)
+    let config = NSImage.SymbolConfiguration(pointSize: 210, weight: .bold).applying(.init(paletteColors: [.white]))
     if let symbol = NSImage(systemSymbolName: "scissors", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
         let s = symbol.size
         symbol.draw(in: CGRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height))
