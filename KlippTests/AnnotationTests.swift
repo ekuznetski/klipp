@@ -282,6 +282,27 @@ struct AnnotationTests {
         #expect(back.tail == nil && back.kind == t.kind)
     }
 
+    // MARK: Colours
+
+    @Test func hexRoundTripsAndPaletteIsComplete() {
+        #expect(RGBA(hex: "#1E90FF")?.hex == "#1E90FF")
+        #expect(RGBA(hex: "zz") == nil)
+        #expect(RGBA.extendedPalette.count == 24)
+    }
+
+    @Test func pixelReadsTheColourAtATopLeftPoint() {
+        let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        // CG draws y-up: the top row is y = 3.
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)); ctx.fill(CGRect(x: 0, y: 3, width: 4, height: 1))
+        let image = ctx.makeImage()!
+        #expect(RGBA.pixel(image, at: CGPoint(x: 1, y: 0))?.hex == "#FF0000")
+        #expect(RGBA.pixel(image, at: CGPoint(x: 1, y: 3))?.hex == "#0000FF")
+        #expect(RGBA.pixel(image, at: CGPoint(x: 9, y: 0)) == nil)
+    }
+
     private func alpha(_ image: CGImage, _ x: Int, _ y: Int) -> Int {
         let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!,

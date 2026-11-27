@@ -180,6 +180,18 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
         toolbar.onTool = { [weak canvas] t in canvas?.tool = t }
         toolbar.onColor = { [weak canvas] c in canvas?.apply(color: c) }
+        // The eyedropper: the colour becomes current and goes into the custom swatch, its HEX to the
+        // clipboard, and the tool used before comes back.
+        canvas.onPickColor = { [weak canvas, weak toolbar] c in
+            guard let canvas else { return }
+            toolbar?.setCustom(c)
+            canvas.apply(color: c)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(c.hex, forType: .string)
+            let back = canvas.toolBeforeEyedropper
+            canvas.tool = back
+            toolbar?.selectTool(back)
+        }
         toolbar.onSize = { [weak canvas] s in canvas?.apply(size: s) }
         toolbar.onPenStyle = { [weak canvas] s in canvas?.penStyle = s }
         toolbar.onPenStrength = { [weak canvas] v in canvas?.penStrength = v }

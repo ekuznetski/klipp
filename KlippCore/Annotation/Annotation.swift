@@ -13,6 +13,39 @@ public struct RGBA: Codable, Equatable, Hashable, Sendable {
         RGBA(1, 0.231, 0.188), RGBA(1, 0.584, 0), RGBA(1, 0.8, 0), RGBA(0.204, 0.78, 0.349),
         RGBA(0, 0.478, 1), RGBA(0, 0, 0), RGBA(1, 1, 1),
     ]
+
+    /// The "more colours" grid: 3 rows of 8 (vivid, deep, light and greys).
+    public static let extendedPalette: [RGBA] = [
+        "#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#00C7BE", "#007AFF", "#AF52DE", "#FF2D55",
+        "#B3261E", "#A2845E", "#8E8E00", "#1E7B34", "#00727A", "#1C3FAA", "#5E2B97", "#C2185B",
+        "#FFF59D", "#C8E6C9", "#BBDEFB", "#F8BBD0", "#FFFFFF", "#C7C7CC", "#8E8E93", "#3A3A3C",
+    ].compactMap(RGBA.init(hex:))
+
+    /// "#RRGGBB" in sRGB, as designers and CSS write it.
+    public var hex: String {
+        func c(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", c(r), c(g), c(b))
+    }
+
+    public init?(hex: String) {
+        let s = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        self.init(Double(v >> 16 & 0xFF) / 255, Double(v >> 8 & 0xFF) / 255, Double(v & 0xFF) / 255)
+    }
+
+    /// The sRGB colour of one pixel of `image` (top-left origin), or nil outside it.
+    public static func pixel(_ image: CGImage, at p: CGPoint) -> RGBA? {
+        let x = Int(p.x.rounded(.down)), y = Int(p.y.rounded(.down))
+        guard x >= 0, y >= 0, x < image.width, y < image.height,
+              let one = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+              let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let data = ctx.data else { return nil }
+        ctx.draw(one, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let px = data.assumingMemoryBound(to: UInt8.self)
+        return RGBA(Double(px[0]) / 255, Double(px[1]) / 255, Double(px[2]) / 255)
+    }
 }
 
 /// Line width and text size step. Values are in points; the document scale turns them into pixels.
@@ -22,7 +55,7 @@ public enum SizeLevel: String, Codable, CaseIterable, Sendable {
     public var fontSize: CGFloat { switch self { case .small: 14; case .medium: 20; case .large: 30 } }
 }
 
-public enum Tool: String, Codable, CaseIterable, Sendable { case select, arrow, pen, rectangle, text, pixelate, crop }
+public enum Tool: String, Codable, CaseIterable, Sendable { case select, arrow, pen, rectangle, text, pixelate, eyedropper, crop }
 
 /// What the hide tool (B) draws.
 public enum RedactMode: String, Codable, CaseIterable, Sendable { case pixelate, solid }

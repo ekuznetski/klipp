@@ -28,6 +28,13 @@ final class EditorToolbar: NSView {
     private let penStyle = NSPopUpButton()
     private let strength = NSSlider(value: PenStyle.defaultStrength, minValue: 0, maxValue: 1, target: nil, action: nil)
     private var swatches: [NSButton] = []
+    private var customSwatch = NSButton()
+    private let moreColors = NSButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More colours")!,
+                                      target: nil, action: nil)
+    private static let customTag = 100
+    private static let customColorKey = "customColor"
+    private var customColor: RGBA? = UserDefaults.standard.string(forKey: EditorToolbar.customColorKey).flatMap(RGBA.init(hex:))
+    private var popover: NSPopover?
     private let penGroup = NSStackView()
 
     private static let toolList: [(Tool, String, String)] = [
@@ -35,6 +42,7 @@ final class EditorToolbar: NSView {
         (.arrow, "arrow.up.right", "Arrow (A)"), (.pen, "pencil.tip", "Pen (P)"),
         (.rectangle, "rectangle", "Rectangle (R)"), (.text, "textformat", "Text (T)"),
         (.pixelate, "checkerboard.rectangle", "Hide: pixelate or solid fill (B)"),
+        (.eyedropper, "eyedropper", "Pick a colour from the screenshot and copy its HEX (I)"),
         (.crop, "crop", "Crop, click to remove the crop (C)"),
     ]
 
@@ -52,18 +60,17 @@ final class EditorToolbar: NSView {
         tools.action = #selector(toolChanged)
 
         for (i, c) in RGBA.palette.enumerated() {
-            let b = NSButton(title: "", target: self, action: #selector(colorClicked(_:)))
-            b.tag = i
-            b.isBordered = false
-            b.wantsLayer = true
-            b.layer?.backgroundColor = c.cgColor
-            b.layer?.cornerRadius = 9
-            b.layer?.borderColor = NSColor.separatorColor.cgColor
-            b.layer?.borderWidth = 1
-            b.widthAnchor.constraint(equalToConstant: 18).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 18).isActive = true
-            swatches.append(b)
+            swatches.append(Self.swatch(c, tag: i, target: self, action: #selector(colorClicked(_:))))
         }
+        // The eighth swatch holds the last colour picked with the eyedropper or chosen under "more".
+        customSwatch = Self.swatch(customColor ?? .init(1, 1, 1), tag: Self.customTag, target: self, action: #selector(colorClicked(_:)))
+        customSwatch.isHidden = customColor == nil
+        customSwatch.toolTip = customColor?.hex
+        swatches.append(customSwatch)
+        moreColors.target = self
+        moreColors.action = #selector(moreColorsClicked(_:))
+        moreColors.isBordered = false
+        moreColors.toolTip = "More colours"
 
         sizes.selectedSegment = 1
         sizes.target = self
@@ -108,7 +115,7 @@ final class EditorToolbar: NSView {
         zoom.spacing = 4
         setHistory(canUndo: false, canRedo: false)
 
-        let colors = NSStackView(views: swatches)
+        let colors = NSStackView(views: swatches + [moreColors])
         colors.spacing = 6
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -149,15 +156,88 @@ final class EditorToolbar: NSView {
 
     /// Reflects the selected shape's style.
     func show(color: RGBA, size: SizeLevel) {
-        highlightSwatch(RGBA.palette.firstIndex(of: color) ?? -1)
+        if let i = RGBA.palette.firstIndex(of: color) { highlightSwatch(i) } else { setCustom(color) }
         sizes.selectedSegment = SizeLevel.allCases.firstIndex(of: size) ?? 1
     }
 
-    private func highlightSwatch(_ index: Int) {
-        for (i, b) in swatches.enumerated() {
-            b.layer?.borderWidth = i == index ? 3 : 1
-            b.layer?.borderColor = (i == index ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+    private func highlightSwatch(_ tag: Int) {
+        for b in swatches {
+            b.layer?.borderWidth = b.tag == tag ? 3 : 1
+            b.layer?.borderColor = (b.tag == tag ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
         }
+    }
+
+    private static func swatch(_ c: RGBA, tag: Int, target: AnyObject, action: Selector) -> NSButton {
+        let b = NSButton(title: "", target: target, action: action)
+        b.tag = tag
+        b.isBordered = false
+        b.wantsLayer = true
+        b.layer?.backgroundColor = c.cgColor
+        b.layer?.cornerRadius = 9
+        b.layer?.borderColor = NSColor.separatorColor.cgColor
+        b.layer?.borderWidth = 1
+        b.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        return b
+    }
+
+    /// Puts `c` into the eighth swatch, remembers it and selects it (eyedropper, "more" grid,
+    /// a selected shape with such a colour).
+    func setCustom(_ c: RGBA) {
+        customColor = c
+        UserDefaults.standard.set(c.hex, forKey: Self.customColorKey)
+        customSwatch.layer?.backgroundColor = c.cgColor
+        customSwatch.toolTip = c.hex
+        customSwatch.isHidden = false
+        highlightSwatch(Self.customTag)
+    }
+
+    @objc private func moreColorsClicked(_ sender: NSButton) {
+        let grid = NSGridView()
+        grid.rowSpacing = 6
+        grid.columnSpacing = 6
+        let all = RGBA.extendedPalette
+        for row in stride(from: 0, to: all.count, by: 8) {
+            grid.addRow(with: all[row..<min(row + 8, all.count)].enumerated().map { i, c in
+                Self.swatch(c, tag: 1000 + row + i, target: self, action: #selector(gridColorClicked(_:)))
+            })
+        }
+        let other = NSButton(title: "Other Colour…", target: self, action: #selector(otherColorClicked))
+        other.bezelStyle = .inline
+        let stack = NSStackView(views: [grid, other])
+        stack.orientation = .vertical
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        let vc = NSViewController()
+        vc.view = stack
+        let pop = NSPopover()
+        pop.contentViewController = vc
+        pop.behavior = .transient
+        pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        popover = pop
+    }
+
+    @objc private func gridColorClicked(_ sender: NSButton) {
+        let c = RGBA.extendedPalette[sender.tag - 1000]
+        popover?.close()
+        setCustom(c)
+        onColor?(c)
+    }
+
+    @objc private func otherColorClicked() {
+        popover?.close()
+        let panel = NSColorPanel.shared
+        panel.setTarget(self)
+        panel.setAction(#selector(colorPanelChanged(_:)))
+        panel.isContinuous = false
+        if let c = customColor { panel.color = NSColor(cgColor: c.cgColor) ?? .white }
+        panel.orderFront(nil)
+    }
+
+    @objc private func colorPanelChanged(_ sender: NSColorPanel) {
+        guard let c = sender.color.usingColorSpace(.sRGB) else { return }
+        let rgba = RGBA(Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent))
+        setCustom(rgba)
+        onColor?(rgba)
     }
 
     @objc private func toolChanged() {
@@ -169,7 +249,7 @@ final class EditorToolbar: NSView {
 
     @objc private func colorClicked(_ sender: NSButton) {
         highlightSwatch(sender.tag)
-        onColor?(RGBA.palette[sender.tag])
+        if sender.tag == Self.customTag { if let c = customColor { onColor?(c) } } else { onColor?(RGBA.palette[sender.tag]) }
     }
 
     @objc private func sizeChanged() { onSize?(SizeLevel.allCases[sizes.selectedSegment]) }

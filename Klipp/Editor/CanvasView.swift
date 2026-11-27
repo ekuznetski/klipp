@@ -10,7 +10,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var renderer: AnnotationRenderer
     var model: EditorModel
 
-    var tool: Tool = .arrow
+    var tool: Tool = .arrow {
+        didSet {
+            if tool == .eyedropper, oldValue != .eyedropper { toolBeforeEyedropper = oldValue }
+            if oldValue == .eyedropper || tool == .eyedropper { setNeedsDisplay(sampleRect); sampleRect = .null }
+        }
+    }
+    /// The eyedropper hands back to the tool used before it.
+    private(set) var toolBeforeEyedropper: Tool = .arrow
+    /// Picked colour, already the current colour; the window copies its HEX and restores the tool.
+    var onPickColor: ((RGBA) -> Void)?
+    private var hoverPoint: CGPoint?
+    private var sampleRect = CGRect.null
     var color: RGBA = RGBA.palette[0]
     var size: SizeLevel = .medium
     var penStyle: PenStyle = .smooth
@@ -197,6 +208,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.stroke(crop.standardized)
         }
         for a in model.selectedShapes where a.id != editingTextID { drawSelection(a, withHandles: model.selection.count == 1, in: ctx) }
+        drawSample(in: ctx)
         if case .marquee(let start, let current, _)? = drag {
             let lw = pixelsPerScreenPoint
             ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
@@ -272,6 +284,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         window?.makeFirstResponder(self)
         let p = point(event)
         if textEditor != nil { commitText(); return }
+        if tool == .eyedropper {
+            if let c = RGBA.pixel(original, at: p) { onPickColor?(c) }
+            return
+        }
 
         if let selected = model.selected,
            let h = handles(selected).first(where: { hypot($0.point.x - p.x, $0.point.y - p.y) <= handleSize }) {
@@ -305,7 +321,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         setSelection([])
         let kind: Annotation.Kind
         switch tool {
-        case .select, .crop: return
+        case .select, .crop, .eyedropper: return
         case .arrow: kind = .arrow(from: p, to: p)
         case .pen: kind = .pen(points: [p], style: penStyle, strength: penStrength,
                                penVersion: AnnotationDocument.currentPenVersion)
@@ -527,7 +543,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             changed()
         default:
             // Physical keys, so the shortcuts work in any keyboard layout (letters differ in Russian).
-            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate, 8: .crop]
+            let tools: [UInt16: Tool] = [9: .select, 0: .arrow, 35: .pen, 15: .rectangle, 17: .text, 11: .pixelate, 34: .eyedropper, 8: .crop]
             if event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let t = tools[event.keyCode] {
                 onToolKey?(t)
             } else {
@@ -582,6 +598,58 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case #selector(paste(_:)): return NSPasteboard.general.data(forType: Self.shapesType) != nil
         default: return true
         }
+    }
+
+    // MARK: Eyedropper
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard tool == .eyedropper else { return }
+        hoverPoint = point(event)
+        setNeedsDisplay(sampleRect)
+        sampleRect = sampleFrame(at: hoverPoint!)
+        setNeedsDisplay(sampleRect)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverPoint = nil
+        setNeedsDisplay(sampleRect)
+        sampleRect = .null
+    }
+
+    /// The colour sample next to the cursor: a swatch with its HEX, sized in screen points.
+    private func sampleFrame(at p: CGPoint) -> CGRect {
+        let u = pixelsPerScreenPoint
+        return CGRect(x: p.x + 16 * u, y: p.y + 16 * u, width: 104 * u, height: 30 * u)
+    }
+
+    private func drawSample(in ctx: CGContext) {
+        guard tool == .eyedropper, let p = hoverPoint, let c = RGBA.pixel(original, at: p) else { return }
+        let u = pixelsPerScreenPoint
+        let r = sampleFrame(at: p)
+        ctx.saveGState()
+        ctx.setFillColor(NSColor.black.withAlphaComponent(0.75).cgColor)
+        ctx.addPath(CGPath(roundedRect: r, cornerWidth: 8 * u, cornerHeight: 8 * u, transform: nil))
+        ctx.fillPath()
+        let swatch = CGRect(x: r.minX + 6 * u, y: r.minY + 6 * u, width: 18 * u, height: 18 * u)
+        ctx.setFillColor(c.cgColor)
+        ctx.fillEllipse(in: swatch)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.8).cgColor)
+        ctx.setLineWidth(u)
+        ctx.strokeEllipse(in: swatch)
+        let text = NSAttributedString(string: c.hex, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 13 * u, weight: .medium), .foregroundColor: NSColor.white])
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        text.draw(at: CGPoint(x: swatch.maxX + 8 * u, y: r.minY + 6 * u))
+        NSGraphicsContext.restoreGraphicsState()
+        ctx.restoreGState()
     }
 
     // MARK: Straight pen lines
