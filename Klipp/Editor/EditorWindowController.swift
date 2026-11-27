@@ -57,6 +57,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         saveQueue.async {
             guard let original = Self.loadImage(url) else {
                 Log.editor.error("cannot load \(url.path, privacy: .public)")
+                // Deleted outside Klipp (Finder, Trash): drop the row instead of leaving a dead one.
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    let editor = EditorWindowController.shared
+                    guard editor.openGeneration == generation else { return }
+                    editor.historyChanged()
+                    editor.toast("This screenshot is no longer on disk")
+                } }
                 return
             }
             let scale = Self.scale(of: url)
@@ -101,6 +108,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             fade.duration = 0.15
             layer.add(fade, forKey: "switch")
         }
+        // The new image starts centred: a fling or zoom glide still running from the last one must not
+        // carry it off.
+        (scrollView as? ZoomingScrollView)?.stopMotion()
         canvas.load(original: original, document: document)
         savedRevision = canvas.model.revision
         toolbar?.setHistory(canUndo: false, canRedo: false)
@@ -124,7 +134,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     /// A new capture or a deletion changed the history.
-    func historyChanged() { history?.reload() }
+    func historyChanged() {
+        history?.reload()
+        history?.select(record)
+    }
 
     /// The capture open as unsaved (opened before its files were written) now has files: attach
     /// them, so edits made meanwhile and from now on save themselves.
@@ -168,6 +181,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scroll.backgroundColor = NSColor(white: 0.12, alpha: 1)
         scroll.contentView = FreeClipView()
         scroll.documentView = canvas.container
+        // Screenshots deleted or added outside Klipp (Finder, Trash) show up when Klipp comes forward.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                               queue: .main) { _ in
+            MainActor.assumeIsolated { EditorWindowController.shared.historyChanged() }
+        }
         // A resized window fits the image at another zoom, so the smallest zoom follows it.
         NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll,
                                                queue: .main) { _ in
@@ -278,7 +296,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 scrollView.animator().magnify(toFit: area)
             }, completionHandler: { MainActor.assumeIsolated { EditorWindowController.shared.zoomSettled() } })
         } else {
-            scrollView.magnify(toFit: area)
+            // Inside a zero-length animation, so it also replaces a zoom animation still running.
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                scrollView.animator().magnify(toFit: area)
+            }
             zoomSettled()
         }
         toolbar?.setZoom(min(available.width / area.width, available.height / area.height))
@@ -567,7 +589,17 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 private final class ZoomingScrollView: NSScrollView {
     var onZoom: (() -> Void)?
 
+    /// Set when another image opens: the rest of a running fling is dropped until the next gesture.
+    private var dropMomentum = false
+
+    func stopMotion() {
+        dropMomentum = true
+        zoomTarget = nil
+    }
+
     override func scrollWheel(with event: NSEvent) {
+        if event.phase == .began || (event.phase.isEmpty && event.momentumPhase.isEmpty) { dropMomentum = false }
+        if dropMomentum, !event.momentumPhase.isEmpty { return }
         guard event.modifierFlags.contains(.command), event.scrollingDeltaY != 0 else {
             super.scrollWheel(with: event)
             return
