@@ -155,6 +155,13 @@ final class CaptureOverlayView: NSView {
         frozenLayer.contents = image
         loupeImage.contents = image
         CATransaction.commit()
+        // The loupe and the window under the cursor show at once, not on the first mouse move.
+        guard let window, dragStart == nil else { return }
+        let mouse = NSEvent.mouseLocation
+        guard NSMouseInRect(mouse, window.frame, false) else { return }
+        let p = convert(window.convertPoint(fromScreen: mouse), from: nil)
+        hoveredWindow = windows.first { $0.contains(p) }
+        refresh(cursor: p)
     }
 
     override func updateTrackingAreas() {
