@@ -26,7 +26,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         let column = NSTableColumn(identifier: .init("thumb"))
         table.addTableColumn(column)
         table.headerView = nil
-        table.rowHeight = 122
+        table.rowHeight = 136
         table.style = .plain
         table.intercellSpacing = NSSize(width: 0, height: 6)
         table.backgroundColor = NSColor(white: 0.09, alpha: 1)
@@ -133,7 +133,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .header = rows[row] { 24 } else { 122 }
+        if case .header = rows[row] { 24 } else { 136 }
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { record(at: row) != nil }
@@ -152,13 +152,15 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             cell.thumb.image = NSImage(cgImage: thumb.image, size: .zero)
             cell.time.stringValue = "\(time)  \(thumb.pixelWidth)\u{00D7}\(thumb.pixelHeight)"
             cell.edited.isHidden = !thumb.edited
+            cell.source.stringValue = thumb.source ?? ""
         } else {
             cell.thumb.image = nil
             cell.time.stringValue = time
             cell.edited.isHidden = true
-            let url = record.pngURL, annotations = record.annotationsURL, name = record.name
+            cell.source.stringValue = ""
+            let name = record.name
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let thumb = Self.thumbnail(url, annotations: annotations) else { return }
+                guard let thumb = Self.thumbnail(record) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated {
                     self.thumbnails.setObject(thumb, forKey: name as NSString)
                     if let i = self.row(of: name) {
@@ -204,17 +206,18 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     /// The strip-size image, the finished PNG's size (read from its header) and whether it has edits.
-    nonisolated private static func thumbnail(_ url: URL, annotations: URL) -> Thumbnail? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    nonisolated private static func thumbnail(_ record: CaptureRecord) -> Thumbnail? {
+        guard let src = CGImageSourceCreateWithURL(record.pngURL as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceThumbnailMaxPixelSize: 320,
                                         kCGImageSourceCreateThumbnailWithTransform: true]
         guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0, h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        let doc = (try? Data(contentsOf: annotations)).flatMap { try? AnnotationDocument.decode($0, fallbackScale: 2) }
+        let doc = (try? Data(contentsOf: record.annotationsURL)).flatMap { try? AnnotationDocument.decode($0, fallbackScale: 2) }
         let edited = doc.map { !$0.shapes.isEmpty || $0.crop != nil } ?? false
-        return Thumbnail(image: image, pixelWidth: w, pixelHeight: h, edited: edited)
+        return Thumbnail(image: image, pixelWidth: w, pixelHeight: h, edited: edited,
+                         source: CaptureStore.source(of: record)?.summary)
     }
 }
 
@@ -238,14 +241,18 @@ private final class Thumbnail: @unchecked Sendable {
     let image: CGImage
     let pixelWidth: Int, pixelHeight: Int
     let edited: Bool
-    init(image: CGImage, pixelWidth: Int, pixelHeight: Int, edited: Bool) {
-        (self.image, self.pixelWidth, self.pixelHeight, self.edited) = (image, pixelWidth, pixelHeight, edited)
+    /// "Safari - window title"; nil for screenshots taken before Klipp recorded it.
+    let source: String?
+    init(image: CGImage, pixelWidth: Int, pixelHeight: Int, edited: Bool, source: String?) {
+        (self.image, self.pixelWidth, self.pixelHeight, self.edited, self.source) = (image, pixelWidth, pixelHeight, edited, source)
     }
 }
 
 private final class ThumbnailCell: NSView {
     let thumb = NSImageView()
     let time = NSTextField(labelWithString: "")
+    /// The app and window the screenshot was taken from.
+    let source = NSTextField(labelWithString: "")
     /// A pencil in the corner: the screenshot has shapes or a crop.
     let edited = NSImageView()
 
@@ -260,7 +267,13 @@ private final class ThumbnailCell: NSView {
             .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
         edited.contentTintColor = .controlAccentColor
         edited.toolTip = "Edited"
-        for v in [thumb, time, edited] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
+        source.font = .systemFont(ofSize: 10)
+        source.textColor = .tertiaryLabelColor
+        source.alignment = .center
+        source.lineBreakMode = .byTruncatingTail
+        source.cell?.truncatesLastVisibleLine = true
+        source.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [thumb, time, source, edited] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         NSLayoutConstraint.activate([
             thumb.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
@@ -269,6 +282,9 @@ private final class ThumbnailCell: NSView {
             time.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 2),
             time.leadingAnchor.constraint(equalTo: leadingAnchor),
             time.trailingAnchor.constraint(equalTo: trailingAnchor),
+            source.topAnchor.constraint(equalTo: time.bottomAnchor, constant: 1),
+            source.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            source.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             edited.topAnchor.constraint(equalTo: thumb.topAnchor, constant: 4),
             edited.trailingAnchor.constraint(equalTo: thumb.trailingAnchor, constant: -4),
         ])

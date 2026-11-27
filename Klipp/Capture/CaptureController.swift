@@ -7,6 +7,8 @@ final class CaptureController {
     private let grabber = ScreenGrabber()
     private var overlays: [CGDirectDisplayID: CaptureOverlayWindow] = [:]
     private var pendingFinish: (CGDirectDisplayID, CGRect)?
+    /// Per display, the windows on screen at the start in overlay coordinates, with where they come from.
+    private var windowSources: [CGDirectDisplayID: [(CGRect, CaptureSource)]] = [:]
     /// Incremented per capture so frames from a cancelled capture never reach a newer one.
     private var session = 0
     private var askingPermission = false
@@ -52,15 +54,17 @@ final class CaptureController {
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
         // frames replace the live view a moment later, before anything on screen can change.
-        let windowFrames = Self.onScreenWindowFrames()
+        let onScreen = Self.onScreenWindows()
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        windowSources = [:]
         for screen in NSScreen.screens {
             guard let id = screen.displayID else { continue }
-            let local = windowFrames
-                .map { CaptureGeometry.localRect(fromGlobalTopLeft: $0, screenFrame: screen.frame,
-                                                 primaryScreenHeight: primaryHeight) }
-                .filter { $0.intersects(CGRect(origin: .zero, size: screen.frame.size)) }
-            let window = CaptureOverlayWindow(screen: screen, windows: local) { [weak self] rect in
+            let local = onScreen
+                .map { (CaptureGeometry.localRect(fromGlobalTopLeft: $0.frame, screenFrame: screen.frame,
+                                                  primaryScreenHeight: primaryHeight), $0.source) }
+                .filter { $0.0.intersects(CGRect(origin: .zero, size: screen.frame.size)) }
+            windowSources[id] = local
+            let window = CaptureOverlayWindow(screen: screen, windows: local.map(\.0)) { [weak self] rect in
                 self?.finish(display: id, selection: rect)
             }
             overlays[id] = window
@@ -135,8 +139,11 @@ final class CaptureController {
             Log.capture.error("empty crop selection=\(String(describing: selection), privacy: .public) pixels=\(String(describing: pixels), privacy: .public)")
             return
         }
-        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms")
-        CaptureOutput.shared.deliver(cropped, scale: scale)
+        // The frontmost window under the middle of the selection (the list runs front to back).
+        let middle = CGPoint(x: selection.midX, y: selection.midY)
+        let source = windowSources[id]?.first { $0.0.contains(middle) }?.1
+        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source?.app ?? "-", privacy: .public)")
+        CaptureOutput.shared.deliver(cropped, scale: scale, source: source)
     }
 
     private func close() {
@@ -171,17 +178,25 @@ final class CaptureController {
     }
 
     /// Normal app windows on screen, front to back, in CoreGraphics global coordinates.
-    private static func onScreenWindowFrames() -> [CGRect] {
+    /// Normal windows of other apps, front to back, with the app and title each belongs to (titles
+    /// are readable with the Screen Recording permission Klipp already has).
+    private static func onScreenWindows() -> [(frame: CGRect, source: CaptureSource)] {
         let me = ProcessInfo.processInfo.processIdentifier
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
+        var apps: [pid_t: NSRunningApplication?] = [:]  // one lookup per app, not per window
         return info.compactMap { w in
             guard (w[kCGWindowLayer as String] as? Int) == 0,
-                  (w[kCGWindowOwnerPID as String] as? pid_t) != me,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
                   let bounds = w[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds),
                   rect.width > 40, rect.height > 40 else { return nil }
-            return rect
+            let owner = w[kCGWindowOwnerName as String] as? String ?? "?"
+            if apps[pid] == nil { apps[pid] = NSRunningApplication(processIdentifier: pid) }
+            let app = apps[pid] ?? nil
+            let source = CaptureSource(app: app?.localizedName ?? owner, bundleID: app?.bundleIdentifier,
+                                       window: w[kCGWindowName as String] as? String)
+            return (rect, source)
         }
     }
 }

@@ -81,4 +81,18 @@ struct CaptureStoreTests {
         #expect(CaptureStore.parse("Klipp 2026-11-18 05.46.40", timeZone: utc)?.date == date)
         #expect(CaptureStore.parse("Holiday photo") == nil)
     }
+
+    @Test func sourceIsSavedBesideTheOriginalAndOptional() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureStore(folder: folder)
+        let source = CaptureSource(app: "Safari", bundleID: "com.apple.Safari", window: "Klipp issues")
+        let with = try store.save(png: Data([1]), original: Data([2]), date: Date(timeIntervalSince1970: 1_000), source: source)
+        let without = try store.save(png: Data([1]), original: Data([2]), date: Date(timeIntervalSince1970: 2_000))
+        #expect(CaptureStore.source(of: with) == source)
+        #expect(CaptureStore.source(of: without) == nil)
+        #expect(source.summary == "Safari - Klipp issues")
+        #expect(CaptureSource(app: "Finder", window: "").summary == "Finder")
+        #expect(CaptureSource(app: "Notes", window: "Notes").summary == "Notes")
+    }
 }

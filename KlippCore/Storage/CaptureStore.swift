@@ -10,6 +10,26 @@ public struct CaptureRecord: Equatable, Sendable {
     public let originalURL: URL
     public let annotationsURL: URL
     public let date: Date
+
+    /// `source.json` beside the original: the app and window the screenshot was taken from.
+    public var sourceURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("source.json") }
+}
+
+/// The app and window under the selection when the screenshot was taken.
+public struct CaptureSource: Codable, Equatable, Sendable {
+    public var app: String
+    public var bundleID: String?
+    public var window: String?
+
+    public init(app: String, bundleID: String? = nil, window: String? = nil) {
+        (self.app, self.bundleID, self.window) = (app, bundleID, window)
+    }
+
+    /// One line for the history: "Safari - Klipp issues", or the app alone.
+    public var summary: String {
+        guard let window, !window.isEmpty, window != app else { return app }
+        return "\(app) - \(window)"
+    }
 }
 
 /// Files of the screenshot history. Pure file-system logic, no UI.
@@ -73,7 +93,7 @@ public struct CaptureStore: Sendable {
     /// Writes a new capture: the visible PNG, the original and empty annotations. The name is claimed
     /// by creating its metadata folder, which fails if another save got there first, so concurrent
     /// saves never share a name. A failed save leaves nothing behind.
-    public func save(png: Data, original: Data, date: Date) throws -> CaptureRecord {
+    public func save(png: Data, original: Data, date: Date, source: CaptureSource? = nil) throws -> CaptureRecord {
         let fm = FileManager.default
         try fm.createDirectory(at: metaFolder, withIntermediateDirectories: true)
         var taken = Set<String>()
@@ -92,6 +112,7 @@ public struct CaptureStore: Sendable {
             do {
                 try original.write(to: record.originalURL, options: .atomic)
                 try Self.emptyAnnotations.write(to: record.annotationsURL, options: .atomic)
+                if let source { try JSONEncoder().encode(source).write(to: record.sourceURL, options: .atomic) }
                 try png.write(to: record.pngURL, options: .atomic)
             } catch {
                 try? fm.removeItem(at: meta)
@@ -104,6 +125,11 @@ public struct CaptureStore: Sendable {
 
     /// Captures that still have their original, newest first by capture time (from the name, which
     /// survives copying and syncing; the file date is the fallback for renamed folders).
+    /// Where the screenshot was taken, for screenshots taken since Klipp records it.
+    public static func source(of record: CaptureRecord) -> CaptureSource? {
+        (try? Data(contentsOf: record.sourceURL)).flatMap { try? JSONDecoder().decode(CaptureSource.self, from: $0) }
+    }
+
     public func list() -> [CaptureRecord] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: metaFolder.path) else { return [] }

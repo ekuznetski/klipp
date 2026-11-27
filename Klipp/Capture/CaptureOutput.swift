@@ -18,7 +18,7 @@ final class CaptureOutput {
 
     private init() { TemporaryExport.removeAll() }
 
-    func deliver(_ image: CGImage, scale: CGFloat) {
+    func deliver(_ image: CGImage, scale: CGFloat, source: CaptureSource? = nil) {
         Log.clipboard.notice("deliver \(image.width, privacy: .public)x\(image.height, privacy: .public) autosave=\(CaptureSettings.autosave, privacy: .public) editorAfter=\(CaptureSettings.openEditorAfterCapture, privacy: .public)")
         generation += 1
         let gen = generation
@@ -48,7 +48,7 @@ final class CaptureOutput {
         DispatchQueue.global(qos: .userInitiated).async {
             let (own, png) = job.wait()
             let result: Result<CaptureRecord, Error>? = store.map { s in
-                Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date) }
+                Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date, source: source) }
             }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
