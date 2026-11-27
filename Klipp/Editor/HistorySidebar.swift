@@ -2,12 +2,15 @@ import AppKit
 import ImageIO
 import KlippCore
 
-/// Thumbnails of the history, newest first. Click opens, Delete moves to the Trash.
+/// Thumbnails of the history, newest first. Click opens; Cmd- or Shift-click selects several to copy,
+/// drag or delete together; the right-click menu has the rest. Delete moves to the Trash.
 /// Thumbnails are decoded off the main thread at strip size and cached.
 @MainActor
-final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((CaptureRecord) -> Void)?
-    var onDelete: ((CaptureRecord) -> Void)?
+    var onDelete: (([CaptureRecord]) -> Void)?
+    var onCopy: (([CaptureRecord]) -> Void)?
+    var onCopyText: ((CaptureRecord) -> Void)?
 
     private let table = DeletableTable()
     private enum Row { case header(String), capture(CaptureRecord) }
@@ -29,10 +32,19 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
         thumbnails.countLimit = 200
         table.dataSource = self
         table.delegate = self
+        table.allowsMultipleSelection = true
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.onDelete = { [weak self] in
-            guard let self, let record = self.record(at: self.table.selectedRow) else { return }
-            self.onDelete?(record)
+            guard let self, !self.selectedRecords.isEmpty else { return }
+            self.onDelete?(self.selectedRecords)
         }
+        table.onCopy = { [weak self] in
+            guard let self, !self.selectedRecords.isEmpty else { return }
+            self.onCopy?(self.selectedRecords)
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        table.menu = menu
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
@@ -46,6 +58,15 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    private var selectedRecords: [CaptureRecord] { table.selectedRowIndexes.compactMap(record(at:)) }
+
+    /// What a right click acts on: the selection when the click is inside it, otherwise the row clicked.
+    private var menuTargets: [CaptureRecord] {
+        let clicked = table.clickedRow
+        if table.selectedRowIndexes.contains(clicked) { return selectedRecords }
+        return record(at: clicked).map { [$0] } ?? []
+    }
 
     private func record(at row: Int) -> CaptureRecord? {
         guard rows.indices.contains(row), case .capture(let r) = rows[row] else { return nil }
@@ -138,8 +159,34 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !suppressSelection, let record = record(at: table.selectedRow) else { return }
+        // One row opens it; growing the selection with Cmd or Shift keeps the open screenshot.
+        guard !suppressSelection, table.selectedRowIndexes.count == 1, let record = record(at: table.selectedRow) else { return }
         onSelect?(record)
+    }
+
+    // MARK: Dragging out and the right-click menu
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        record(at: row).map { $0.pngURL as NSURL }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let targets = menuTargets
+        guard !targets.isEmpty else { return }
+        let several = targets.count > 1
+        func add(_ title: String, _ action: @escaping () -> Void) {
+            let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
+            let box = MenuAction(action)
+            item.target = box
+            item.representedObject = box
+            menu.addItem(item)
+        }
+        add(several ? "Copy \(targets.count) Screenshots" : "Copy") { [weak self] in self?.onCopy?(targets) }
+        if !several { add("Copy Text") { [weak self] in self?.onCopyText?(targets[0]) } }
+        add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets.map(\.pngURL)) }
+        menu.addItem(.separator())
+        add(several ? "Move \(targets.count) to Trash" : "Move to Trash") { [weak self] in self?.onDelete?(targets) }
     }
 
     nonisolated private static func thumbnail(_ url: URL) -> CGImage? {
@@ -195,7 +242,16 @@ private final class ThumbnailCell: NSView {
 
 private final class DeletableTable: NSTableView {
     var onDelete: (() -> Void)?
+    var onCopy: (() -> Void)?
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 51 || event.keyCode == 117 { onDelete?() } else { super.keyDown(with: event) }
     }
+    @objc func copy(_ sender: Any?) { onCopy?() }
+}
+
+/// A menu item's action as a closure; the item keeps it alive through `representedObject`.
+private final class MenuAction: NSObject {
+    private let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func run() { action() }
 }

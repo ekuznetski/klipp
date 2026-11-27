@@ -203,7 +203,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let toolbar = EditorToolbar()
         let history = HistorySidebar()
         history.onSelect = { [weak self] record in self?.open(record) }
-        history.onDelete = { [weak self] record in self?.trash(record) }
+        history.onDelete = { [weak self] records in records.forEach { self?.trash($0) } }
+        history.onCopy = { [weak self] records in self?.copy(records) }
+        history.onCopyText = { [weak self] record in
+            guard let image = Self.loadImage(record.pngURL) else { return }
+            self?.copyRecognizedText(of: image, region: nil)
+        }
 
         toolbar.onTool = { [weak canvas] t in canvas?.tool = t }
         toolbar.onColor = { [weak canvas] c in canvas?.apply(color: c) }
@@ -459,7 +464,23 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// Recognises the text in the screenshot (in the crop, once applied) and copies it.
     @objc func copyText(_ sender: Any?) {
         guard let canvas else { return }
-        let original = canvas.original, region = canvas.model.crop
+        copyRecognizedText(of: canvas.original, region: canvas.model.crop)
+    }
+
+    /// Screenshots from the history: one goes on the clipboard as an image, several as files.
+    private func copy(_ records: [CaptureRecord]) {
+        if records.count == 1 {
+            guard let png = try? Data(contentsOf: records[0].pngURL) else { return toast("This screenshot is no longer on disk") }
+            Clipboard.write(png: png, automatic: false)
+            toast("Copied")
+        } else {
+            Clipboard.write(files: records.map(\.pngURL))
+            toast("Copied \(records.count) screenshots")
+        }
+    }
+
+    /// Recognises the text on this Mac and puts it on the clipboard.
+    private func copyRecognizedText(of original: CGImage, region: CGRect?) {
         let start = DispatchTime.now().uptimeNanoseconds
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try TextRecognizer.recognize(original, region: region) }

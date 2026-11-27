@@ -27,6 +27,15 @@ enum Clipboard {
         Log.clipboard.info("wrote \(png.count, privacy: .public) bytes automatic=\(automatic, privacy: .public)")
     }
 
+    /// Several screenshots at once, as files: chat apps and Finder paste them all.
+    static func write(files: [URL]) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects(files as [NSURL])
+        markOwned()
+        Log.clipboard.info("wrote \(files.count, privacy: .public) files")
+    }
+
     /// An editor update: written only while the pasteboard is still Klipp's, or when `claim` is set
     /// (a screenshot was just opened in the editor).
     static func update(png: Data, claim: Bool = false) {
