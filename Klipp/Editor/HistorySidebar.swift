@@ -159,15 +159,16 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         let q = query
         let calendar = Calendar.current
         var built: [Row] = []
-        var lastDay: Date?
-        for r in allRecords where q.isEmpty || HistorySearch.matches(q, in: searchableText(of: r)) {
-            let day = calendar.startOfDay(for: r.date)
-            if day != lastDay {
-                lastDay = day
-                let title = calendar.isDateInToday(r.date) ? "Today"
-                    : calendar.isDateInYesterday(r.date) ? "Yesterday"
-                    : Self.dayFormatter.string(from: r.date)
-                built.append(.header(title))
+        let shown = allRecords.filter { q.isEmpty || HistorySearch.matches(q, in: searchableText(of: $0)) }
+        let now = Date()
+        let headers = HistoryGrouping.headers(for: shown.map(\.date), now: now, calendar: calendar)
+        for (r, section) in zip(shown, headers) {
+            if let section {
+                switch section {
+                case .today: built.append(.header("Today"))
+                case .yesterday: built.append(.header("Yesterday"))
+                case .day(let day): built.append(.header(Self.dayFormatter.string(from: day)))
+                }
             }
             built.append(.capture(r))
         }
