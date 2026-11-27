@@ -194,8 +194,8 @@ final class EditorToolbar: NSView {
 
     @objc private func moreColorsClicked(_ sender: NSButton) {
         let grid = NSGridView()
-        grid.rowSpacing = 6
-        grid.columnSpacing = 6
+        grid.rowSpacing = 10
+        grid.columnSpacing = 10
         let all = RGBA.extendedPalette
         for row in stride(from: 0, to: all.count, by: 8) {
             grid.addRow(with: all[row..<min(row + 8, all.count)].enumerated().map { i, c in
@@ -206,7 +206,8 @@ final class EditorToolbar: NSView {
         other.bezelStyle = .inline
         let stack = NSStackView(views: [grid, other])
         stack.orientation = .vertical
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 16, right: 18)
         let vc = NSViewController()
         vc.view = stack
         let pop = NSPopover()
