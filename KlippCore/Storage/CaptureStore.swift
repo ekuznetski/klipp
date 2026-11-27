@@ -123,6 +123,7 @@ public struct CaptureStore: Sendable {
     /// the editable original and annotations are kept.
     public func delete(_ record: CaptureRecord) throws {
         let fm = FileManager.default
+        Log.store.notice("delete \(record.name, privacy: .public)")
         do { try fm.removeItem(at: record.pngURL) } catch CocoaError.fileNoSuchFile {}
         try fm.removeItem(at: record.originalURL.deletingLastPathComponent())
     }

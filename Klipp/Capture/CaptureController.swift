@@ -13,6 +13,7 @@ final class CaptureController {
     /// The app that was active when the capture started; it gets the focus back afterwards.
     private var previousApp: NSRunningApplication?
     private var cursorHidden = false
+    private var startedAt: UInt64 = 0
 
     init() {
         BackgroundCursor.enable()
@@ -38,11 +39,16 @@ final class CaptureController {
     var isCapturing: Bool { !overlays.isEmpty }
 
     func start() {
-        guard !isCapturing, !askingPermission else { return }
+        guard !isCapturing, !askingPermission else {
+            Log.capture.notice("start ignored capturing=\(self.isCapturing, privacy: .public) askingPermission=\(self.askingPermission, privacy: .public)")
+            return
+        }
         askingPermission = true
         let granted = CapturePermission.ensureGranted()
         askingPermission = false
-        guard granted else { return }
+        guard granted else { Log.capture.error("start: screen recording not granted"); return }
+        startedAt = DispatchTime.now().uptimeNanoseconds
+        Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public)")
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
         // frames replace the live view a moment later, before anything on screen can change.
@@ -92,10 +98,12 @@ final class CaptureController {
                 switch result {
                 case .success(let frame): image = frame
                 case .failure(let error):
+                    Log.capture.error("grab failed display=\(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
                     self.close()
                     Self.report(error)
                     return
                 }
+                Log.capture.info("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms")
                 window.overlay.setFrozen(image)
                 if let (pid, rect) = self.pendingFinish, pid == id {
                     self.pendingFinish = nil
@@ -106,14 +114,16 @@ final class CaptureController {
         // Klipp's windows are excluded from the frame through the cached list of apps with windows
         // on screen. A list fetched while Klipp showed nothing lacks Klipp; then grab once the
         // overlay is on screen, so the fresh list contains it and the overlay stays out of the frame.
+        Log.capture.info("overlays shown in \(elapsedMs(since: self.startedAt), privacy: .public) ms, grab \(self.grabber.listsKlipp ? "now" : "after overlay is visible", privacy: .public)")
         if grabber.listsKlipp || keyWindow == nil { grab() } else { keyWindow?.onVisible = grab }
     }
 
     private func finish(display id: CGDirectDisplayID, selection: CGRect?) {
-        guard let selection else { close(); return }
+        guard let selection else { Log.capture.notice("cancelled"); close(); return }
         guard let window = overlays[id] else { return }
         guard let image = window.overlay.image else {
             // Mouse released before this screen's frame arrived: finish when it does.
+            Log.capture.info("released before the frame arrived; finishing when it does")
             pendingFinish = (id, selection)
             return
         }
@@ -121,7 +131,11 @@ final class CaptureController {
                                                imageSize: CGSize(width: image.width, height: image.height))
         let scale = CGFloat(image.width) / window.overlay.bounds.width
         close()
-        guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
+        guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else {
+            Log.capture.error("empty crop selection=\(String(describing: selection), privacy: .public) pixels=\(String(describing: pixels), privacy: .public)")
+            return
+        }
+        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms")
         CaptureOutput.shared.deliver(cropped, scale: scale)
     }
 
@@ -140,7 +154,10 @@ final class CaptureController {
         if let app = previousApp {
             previousApp = nil
             DispatchQueue.main.async {
-                if !EditorWindowController.shared.isOpen { app.activate() }
+                if !EditorWindowController.shared.isOpen {
+                    Log.capture.info("focus back to \(app.localizedName ?? "?", privacy: .public)")
+                    app.activate()
+                }
             }
         }
     }

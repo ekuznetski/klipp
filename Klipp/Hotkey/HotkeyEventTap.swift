@@ -77,6 +77,7 @@ final class HotkeyEventTap: @unchecked Sendable {
 
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            Log.hotkey.error("event tap disabled by \(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public), re-enabling")
             // Key-up events may have been lost while disabled: drop the held state so nothing stays swallowed.
             let tap = lock.withLock { () -> CFMachPort? in
                 matcher.reset()

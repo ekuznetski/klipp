@@ -19,6 +19,7 @@ final class CaptureOutput {
     private init() { TemporaryExport.removeAll() }
 
     func deliver(_ image: CGImage, scale: CGFloat) {
+        Log.clipboard.notice("deliver \(image.width, privacy: .public)x\(image.height, privacy: .public) autosave=\(CaptureSettings.autosave, privacy: .public) editorAfter=\(CaptureSettings.openEditorAfterCapture, privacy: .public)")
         generation += 1
         let gen = generation
         let job = PNGJob(image: image, scale: scale)
@@ -55,10 +56,13 @@ final class CaptureOutput {
                 output.latest?.image = own
                 switch result {
                 case .success(let record):
+                    Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes")
                     output.latest?.record = record
                     EditorWindowController.shared.captureSaved(image, as: record)
                     HistoryCleaner.run()
-                case .failure(let error): if let store { output.reportSaveFailure(error, folder: store.folder) }
+                case .failure(let error):
+                    Log.store.error("save failed: \(error.localizedDescription, privacy: .public)")
+                    if let store { output.reportSaveFailure(error, folder: store.folder) }
                 case nil: break
                 }
             } }
@@ -103,7 +107,9 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let own = Self.copy(image) ?? image
             let finished = AnnotationRenderer(scale: Double(scale)).flatten([], original: own) ?? own
+            let start = DispatchTime.now().uptimeNanoseconds
             let png = Self.encode(finished, scale: scale)
+            Log.clipboard.info("png encoded \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
             condition.lock()
             result = (own, finished, png)
             condition.broadcast()
@@ -129,6 +135,7 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         let (_, finished, png) = waitAll()
+        Log.clipboard.info("paste requested type=\(type.rawValue, privacy: .public)")
         switch type {
         case .png: item.setData(png, forType: .png)
         case .tiff: if let tiff = Self.bitmap(finished, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }

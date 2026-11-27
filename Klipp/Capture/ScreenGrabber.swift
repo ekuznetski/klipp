@@ -1,4 +1,5 @@
 import AppKit
+import KlippCore
 @preconcurrency import ScreenCaptureKit
 
 /// Grabs full-resolution frames of every display, excluding Klipp's own windows so the overlay that
@@ -43,7 +44,9 @@ final class ScreenGrabber {
         Task {
             await refreshTask?.value
             if content.map({ !displays.isSubset(of: Set($0.displays.map(\.displayID))) }) ?? true {
+                Log.capture.info("shareable content missing a display, fetching")
                 do { content = try await Self.fetch() } catch {
+                    Log.capture.error("shareable content fetch failed: \(error.localizedDescription, privacy: .public)")
                     displays.forEach { deliver($0, .failure(error)) }
                     return
                 }
@@ -53,6 +56,7 @@ final class ScreenGrabber {
             // a fetch now contains Klipp and its windows are excluded.
             let pid = ProcessInfo.processInfo.processIdentifier
             if let cached = content, !cached.applications.contains(where: { $0.processID == pid }) {
+                Log.capture.info("cached content lacks Klipp, fetching with the overlay on screen")
                 content = try? await Self.fetch()
             }
             guard let content else {
@@ -60,6 +64,7 @@ final class ScreenGrabber {
                 return
             }
             let me = content.applications.filter { $0.processID == pid }
+            if me.isEmpty { Log.capture.error("Klipp not in shareable content: the overlay may appear in the frame") }
             for display in content.displays where displays.contains(display.displayID) {
                 let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
                 let config = SCStreamConfiguration()

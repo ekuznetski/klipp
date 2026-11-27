@@ -47,6 +47,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     func open(_ record: CaptureRecord) {
+        Log.editor.notice("open \(record.name, privacy: .public)")
         leaveCurrent()
         // Quick clicks through the history decode in order; only the last one is shown.
         openGeneration += 1
@@ -54,7 +55,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let url = record.originalURL, annotations = record.annotationsURL
         // Decoding a 5K PNG takes tens of milliseconds: off the main thread, after pending writes.
         saveQueue.async {
-            guard let original = Self.loadImage(url) else { return }
+            guard let original = Self.loadImage(url) else {
+                Log.editor.error("cannot load \(url.path, privacy: .public)")
+                return
+            }
             let scale = Self.scale(of: url)
             let data = (try? Data(contentsOf: annotations)) ?? CaptureStore.emptyAnnotations
             let document = (try? AnnotationDocument.decode(data, fallbackScale: scale)) ?? AnnotationDocument(scale: scale)
@@ -69,6 +73,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     func openUnsaved(_ image: CGImage, scale: CGFloat) {
+        Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public)")
         leaveCurrent()
         openGeneration += 1
         record = nil
@@ -321,14 +326,20 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let document = canvas.document, original = canvas.original, renderer = canvas.renderer
         saveQueue.async {
             // Deleted meanwhile: do not bring it back.
-            guard FileManager.default.fileExists(atPath: record.originalURL.path) else { return }
+            guard FileManager.default.fileExists(atPath: record.originalURL.path) else {
+                Log.editor.notice("save skipped, \(record.name, privacy: .public) was deleted")
+                return
+            }
+            let start = DispatchTime.now().uptimeNanoseconds
             do {
                 guard let flat = renderer.flatten(document.shapes, original: original, crop: document.crop),
                       let png = Self.png(flat, scale: CGFloat(document.scale)) else { throw CocoaError(.fileWriteUnknown) }
                 try document.encoded().write(to: record.annotationsURL, options: .atomic)
                 try png.write(to: record.pngURL, options: .atomic)
+                Log.editor.info("saved \(record.name, privacy: .public) rev=\(revision, privacy: .public) shapes=\(document.shapes.count, privacy: .public) \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
                 DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.history?.refreshThumbnail(record) } }
             } catch {
+                Log.editor.error("save failed \(record.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.saveFailed(error, revision: revision) } }
             }
         }
@@ -374,6 +385,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     private func copyFlattened() {
         guard let canvas else { return }
+        Log.clipboard.notice("copy from editor shapes=\(canvas.model.shapes.count, privacy: .public) crop=\(canvas.model.crop != nil, privacy: .public)")
         canvas.commitText()
         let shapes = canvas.model.shapes, crop = canvas.model.crop, original = canvas.original, renderer = canvas.renderer
         DispatchQueue.global(qos: .userInitiated).async {
@@ -403,6 +415,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     func windowWillClose(_ notification: Notification) {
+        Log.editor.notice("close")
         leaveCurrent()
         // Release the window, canvas and decoded image (tens of MB for a 5K screenshot).
         window?.contentView = nil

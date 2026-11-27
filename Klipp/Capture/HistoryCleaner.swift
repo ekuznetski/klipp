@@ -12,6 +12,7 @@ enum HistoryCleaner {
         DispatchQueue.global(qos: .utility).async {
             let old = store.list().filter { $0.date < cutoff && $0.date != .distantPast }
             guard !old.isEmpty else { return }
+            Log.store.notice("auto-clean: \(old.count, privacy: .public) screenshots older than \(days, privacy: .public) days to the Trash")
             let fm = FileManager.default
             for r in old {
                 try? fm.trashItem(at: r.pngURL, resultingItemURL: nil)

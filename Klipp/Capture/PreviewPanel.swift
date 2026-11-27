@@ -1,4 +1,5 @@
 import AppKit
+import KlippCore
 
 /// Thumbnail shown next to the cursor after a capture. Stays ~5 s, longer while hovered.
 /// Click opens the editor, drag drops the PNG file, the close button dismisses it.
@@ -34,6 +35,7 @@ final class PreviewPanel: NSPanel {
         let pointSize = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let fit = min(1, Self.maxSize.width / pointSize.width, Self.maxSize.height / pointSize.height)
         let size = CGSize(width: max(48, (pointSize.width * fit).rounded()), height: max(32, (pointSize.height * fit).rounded()))
+        Log.preview.info("show \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public)")
         preview.configure(image: image, onOpen: { [weak self] in self?.dismiss(); onOpen() }, fileURL: fileURL)
 
         let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
@@ -70,6 +72,7 @@ final class PreviewPanel: NSPanel {
     /// Hides the preview; `animated` fades it out (timeout, close button), otherwise it goes at once
     /// (click to open the editor).
     func dismiss(animated: Bool = false) {
+        Log.preview.info("dismiss animated=\(animated, privacy: .public)")
         hideTimer?.invalidate()
         fadeGeneration += 1
         guard animated, isVisible else {
