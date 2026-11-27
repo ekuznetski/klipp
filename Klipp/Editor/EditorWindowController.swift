@@ -11,7 +11,6 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     private var window: NSWindow?
     private var openGeneration = 0
-    var isOpen: Bool { window?.isVisible == true }
     private var canvas: CanvasView?
     private var scrollView: NSScrollView?
     private var toolbar: EditorToolbar?

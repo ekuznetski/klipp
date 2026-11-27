@@ -139,7 +139,7 @@ final class CaptureController {
                                                imageSize: CGSize(width: image.width, height: image.height))
         let scale = CGFloat(image.width) / window.overlay.bounds.width
         let area = Self.globalRect(selection, on: window.frame)
-        close()
+        close(captured: true)
         guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else {
             Log.capture.error("empty crop selection=\(String(describing: selection), privacy: .public) pixels=\(String(describing: pixels), privacy: .public)")
             return
@@ -152,7 +152,8 @@ final class CaptureController {
         CaptureOutput.shared.deliver(cropped, scale: scale, source: source)
     }
 
-    private func close() {
+    /// `captured`: a selection was taken (not cancelled), so the editor may open for it.
+    private func close(captured: Bool = false) {
         session += 1
         // close(), not orderOut(): AppKit keeps ordered-out windows in its window list, and each
         // overlay holds a full display frame (about 60 MB on a 5K screen).
@@ -163,14 +164,15 @@ final class CaptureController {
             NSCursor.unhide()
             cursorHidden = false
         }
-        // Hand the focus back, unless the capture opened the editor (deliver runs right after close).
+        // Hand the focus back, unless this capture opens the editor (the setting). An editor window
+        // that was merely open in the background must not stay in front: Klipp took the focus only
+        // for the capture.
         if let app = previousApp {
             previousApp = nil
-            DispatchQueue.main.async {
-                if !EditorWindowController.shared.isOpen {
-                    Log.capture.info("focus back to \(app.localizedName ?? "?", privacy: .public)")
-                    app.activate()
-                }
+            let opensEditor = captured && CaptureSettings.openEditorAfterCapture
+            if !opensEditor {
+                Log.capture.info("focus back to \(app.localizedName ?? "?", privacy: .public)")
+                app.activate()
             }
         }
     }
