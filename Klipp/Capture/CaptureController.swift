@@ -55,6 +55,7 @@ final class CaptureController {
         askingPermission = false
         guard granted else { Log.capture.error("start: screen recording not granted"); return }
         startedAt = DispatchTime.now().uptimeNanoseconds
+        PreviewPanel.shared.captureActive = true
         Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public)")
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
@@ -157,6 +158,7 @@ final class CaptureController {
     /// `restoreFocus`: false when the close comes from another app being activated.
     private func close(captured: Bool = false, restoreFocus: Bool = true) {
         session += 1
+        PreviewPanel.shared.captureActive = false
         // close(), not orderOut(): AppKit keeps ordered-out windows in its window list, and each
         // overlay holds a full display frame (about 60 MB on a 5K screen).
         overlays.values.forEach { $0.overlay.releaseFrame(); $0.close() }
