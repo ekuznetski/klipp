@@ -9,7 +9,6 @@ final class PreviewPanel: NSPanel {
 
     private let preview = PreviewView()
     private var hideTimer: Timer?
-    private static let visibleSeconds: TimeInterval = 5
 
     private init() {
         // Non-activating, so dragging the preview into another app does not take focus from it.
@@ -105,7 +104,9 @@ final class PreviewPanel: NSPanel {
 
     private func scheduleHide() {
         hideTimer?.invalidate()
-        hideTimer = Timer.scheduledTimer(withTimeInterval: Self.visibleSeconds, repeats: false) { _ in
+        let seconds = CaptureSettings.previewSeconds
+        guard seconds > 0 else { return }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(seconds), repeats: false) { _ in
             MainActor.assumeIsolated { PreviewPanel.shared.dismiss(animated: true) }
         }
     }

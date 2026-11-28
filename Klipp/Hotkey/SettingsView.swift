@@ -31,6 +31,7 @@ struct SettingsView: View {
     @AppStorage(CaptureSettings.autosaveKey) private var autosave = true
     @AppStorage(CaptureSettings.openEditorKey) private var openEditor = false
     @AppStorage(CaptureSettings.retentionKey) private var retentionDays = 0
+    @AppStorage(CaptureSettings.previewSecondsKey) private var previewSeconds = 5
     @State private var folder = CaptureSettings.folder
 
     var body: some View {
@@ -69,6 +70,13 @@ struct SettingsView: View {
             }
 
             Toggle("Open the editor right after a capture", isOn: $openEditor)
+            Picker("Hide the preview after", selection: $previewSeconds) {
+                Text("3 seconds").tag(3)
+                Text("5 seconds").tag(5)
+                Text("10 seconds").tag(10)
+                Text("20 seconds").tag(20)
+                Text("Never").tag(0)
+            }
 
             Toggle("Save every screenshot to history", isOn: $autosave)
             Picker("Delete screenshots older than", selection: $retentionDays) {

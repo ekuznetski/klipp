@@ -18,6 +18,7 @@ enum CaptureSettings {
     static let folderKey = "historyFolder"
     static let openEditorKey = "openEditorAfterCapture"
     static let retentionKey = "historyRetentionDays"
+    static let previewSecondsKey = "previewVisibleSeconds"
 
     static var dimMode: DimMode {
         let d = UserDefaults.standard
@@ -28,6 +29,9 @@ enum CaptureSettings {
     static var openEditorAfterCapture: Bool { UserDefaults.standard.bool(forKey: openEditorKey) }
     /// 0 keeps history forever.
     static var retentionDays: Int { UserDefaults.standard.integer(forKey: retentionKey) }
+
+    /// How long the preview stays after a capture; 0 keeps it until it is closed.
+    static var previewSeconds: Int { UserDefaults.standard.object(forKey: previewSecondsKey) as? Int ?? 5 }
 
     static let defaultFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Klipp", isDirectory: true)
