@@ -112,6 +112,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // The window is sized to the whole form, so it never needs to scroll.
+        .scrollDisabled(true)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { launch.refresh() }

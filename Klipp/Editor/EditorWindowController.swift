@@ -187,6 +187,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.isReleasedWhenClosed = false
+        // No zoom-in on open: the window appears at its final size.
+        w.animationBehavior = .none
         w.delegate = self
         w.setFrame(frame, display: false)
         // The navigator, the tools, the colours and Copy still fit; everything else folds away.

@@ -31,6 +31,8 @@ final class CompareWindowController: NSObject, NSWindowDelegate {
                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         w.title = "Compare"
         w.isReleasedWhenClosed = false
+        // No zoom-in on open: the window appears at its final size.
+        w.animationBehavior = .none
         w.delegate = self
         w.contentView = stack
         copy.target = self

@@ -13,6 +13,8 @@ final class AccessibilityExplanationWindow {
             w.title = "Klipp needs Accessibility access"
             w.contentView = NSHostingView(rootView: AccessibilityExplanationView())
             w.isReleasedWhenClosed = false
+            // No zoom-in on open: the window appears at its final size.
+            w.animationBehavior = .none
             w.center()
             window = w
         }
