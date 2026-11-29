@@ -19,7 +19,8 @@ final class CaptureOverlayWindow: NSPanel {
         isReleasedWhenClosed = false
         animationBehavior = .none
         contentView = overlay
-        acceptsMouseMovedEvents = true
+        // No acceptsMouseMovedEvents: the overlay's tracking area already delivers mouseMoved, and
+        // the window would send each move a second time to the overlay as first responder.
         setFrame(screen.frame, display: false)
     }
 
@@ -69,7 +70,11 @@ final class CaptureOverlayView: NSView {
     private let pointerShade = CAShapeLayer()
     private let pointer = CAShapeLayer()
     private static let pointerArm: CGFloat = 10
-    private let loupe = LoupeLayer()
+    /// Nil when the loupe is off in the settings: no Metal layer and no GPU copy of the frame.
+    private let loupe: LoupeLayer? = {
+        let style = CaptureSettings.loupeStyle
+        return style == .off ? nil : LoupeLayer(glass: style == .glass)
+    }()
 
     private var dragStart: CGPoint?
     private var selection: CGRect = .null
@@ -145,7 +150,7 @@ final class CaptureOverlayView: NSView {
         sizeLabel.isHidden = true
         root.addSublayer(sizeLabel)
 
-        root.addSublayer(loupe.host)
+        if let loupe { root.addSublayer(loupe.host) }
 
         updateDim()
         CATransaction.commit()
@@ -165,7 +170,7 @@ final class CaptureOverlayView: NSView {
     func releaseFrame() {
         image = nil
         frozenLayer.contents = nil
-        loupe.releaseFrame()
+        loupe?.releaseFrame()
     }
 
     func setFrozen(_ image: CGImage) {
@@ -173,7 +178,7 @@ final class CaptureOverlayView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         frozenLayer.contents = image
-        loupe.setFrozen(image, viewWidth: bounds.width)
+        loupe?.setFrozen(image, viewWidth: bounds.width)
         CATransaction.commit()
         // The loupe and the window under the cursor show at once, not on the first mouse move.
         refreshAtMouse()
@@ -328,6 +333,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func updateLoupe(at p: CGPoint) {
+        guard let loupe else { return }
         guard image != nil else { loupe.hide(); return }
         loupe.move(to: p, in: bounds.size)
     }

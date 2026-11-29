@@ -13,6 +13,7 @@ struct GlassUniforms {
     float pxPerViewPoint;  // image pixels per view point
     float radiusPoints;    // lens radius in points
     float zoom;            // magnification of the centre disc
+    float glass;           // 1: the glass lens; 0: flat magnification with a thin border
 };
 
 struct GlassVertex {
@@ -60,6 +61,15 @@ fragment float4 glassFragment(GlassVertex in [[stage_in]],
     float coverage = clamp(-sd * 64.0, 0.0, 1.0);                  // -sd / sharp * 32
 
     float2 offsetDir = dir * (r * u.radiusPoints) * pxPerLensPoint; // glass position, in image px
+    float alpha = clamp((1.0 - r) / max(pixelR, 1e-4), 0.0, 1.0);
+
+    if (u.glass < 0.5) {
+        // Plain: the whole disc at 8x, and a border two device pixels wide in a neutral grey.
+        float3 flat = image.sample(nearSampler, u.cursorPx + offsetDir).rgb;
+        float border = clamp(1.0 + 0.5 * (r - 1.0) / pixelR, 0.0, 1.0);
+        float3 plain = mix(flat, float3(0.55), border * 0.85);
+        return float4(plain * alpha, alpha);
+    }
 
     // Surface normal from the distance gradient with the demo's 0.001 probe.
     float3 normal = normalize(float3(0.002 * dir, 1.0));
@@ -96,7 +106,6 @@ fragment float4 glassFragment(GlassVertex in [[stage_in]],
     float3 glass = lit * (1.0 + fresnel * aryaFresnel);
     // The demo fades over 1/16 R into the page behind; here the edge is one pixel of coverage
     // so no shadow shows through as a dark ring.
-    float alpha = clamp((1.0 - r) / max(pixelR, 1e-4), 0.0, 1.0);
     return float4(clamp(glass, 0.0, 1.0) * alpha, alpha);
 }
 

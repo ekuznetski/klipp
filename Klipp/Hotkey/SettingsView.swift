@@ -32,6 +32,7 @@ struct SettingsView: View {
     @AppStorage(CaptureSettings.openEditorKey) private var openEditor = false
     @AppStorage(CaptureSettings.retentionKey) private var retentionDays = 0
     @AppStorage(CaptureSettings.previewSecondsKey) private var previewSeconds = 5
+    @AppStorage(CaptureSettings.loupeKey) private var loupeStyle = LoupeStyle.glass
     @State private var folder = CaptureSettings.folder
 
     var body: some View {
@@ -67,6 +68,12 @@ struct SettingsView: View {
                 Text("Never").tag(DimMode.never)
                 Text("While dragging a selection").tag(DimMode.whileDragging)
                 Text("Always, except the window under the cursor").tag(DimMode.always)
+            }
+
+            Picker("Loupe", selection: $loupeStyle) {
+                Text("Liquid Glass").tag(LoupeStyle.glass)
+                Text("Plain").tag(LoupeStyle.plain)
+                Text("Off").tag(LoupeStyle.off)
             }
 
             Toggle("Open the editor right after a capture", isOn: $openEditor)

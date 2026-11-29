@@ -4,8 +4,8 @@ import QuartzCore
 
 /// The slight zoom of the screenshot inside the floating preview while the mouse is over it.
 public enum PreviewHover {
-    public static let scale: CGFloat = 1.05
-    public static let duration: TimeInterval = 0.18
+    public static let scale: CGFloat = 1.06
+    public static let duration: TimeInterval = 0.15
     /// The preview card is always this size (16:10), whatever the capture's proportions.
     public static let cardSize = CGSize(width: 240, height: 150)
 
