@@ -61,7 +61,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case cropResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
         case handle(UUID, Handle, anchor: CGPoint)
     }
-    private enum Handle { case arrowStart, arrowEnd, corner(Int), tail, tailBase }
+    private enum Handle { case arrowStart, arrowEnd, arrowBend, corner(Int), tail, tailBase }
 
     private var drag: Drag?
     /// Pen hold-to-straighten: the stroke becomes a straight line once the mouse rests this long.
@@ -318,7 +318,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func handles(_ a: Annotation) -> [(handle: Handle, point: CGPoint)] {
         switch a.kind {
-        case .arrow(let from, let to): return [(.arrowStart, from), (.arrowEnd, to)]
+        case .arrow(let from, let to):
+            // The middle handle bends the arrow into a curve. A short arrow has none: it would leave
+            // too little of the shaft to grab for moving.
+            guard hypot(to.x - from.x, to.y - from.y) >= 60 * pixelsPerScreenPoint else { return [(.arrowStart, from), (.arrowEnd, to)] }
+            return [(.arrowStart, from), (.arrowEnd, to), (.arrowBend, AnnotationRenderer.bendHandle(a))]
         case .rectangle(let r), .ellipse(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
             let s = r.standardized
             return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
@@ -526,6 +530,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 switch (a.kind, handle) {
                 case (.arrow, .arrowStart): a.kind = .arrow(from: p, to: anchor)
                 case (.arrow, .arrowEnd): a.kind = .arrow(from: anchor, to: p)
+                case (.arrow(let from, let to), .arrowBend):
+                    // Close to the straight line it snaps straight again; the style's own bow is stored
+                    // as nil, so a jiggle on the handle changes nothing.
+                    let bend = AnnotationRenderer.bend(from: from, to: to, through: p, straightWithin: 4 * self.pixelsPerScreenPoint)
+                    a.bend = bend == (a.arrowStyle == .ink ? 0.05 : 0) ? nil : bend
                 case (.rectangle, .corner): a.kind = .rectangle(rect)
                 case (.pixelate, .corner): a.kind = .pixelate(rect)
                 case (.solid, .corner): a.kind = .solid(rect)

@@ -26,7 +26,7 @@ final class LaunchAtLoginModel {
 struct SettingsView: View {
     private let controller = HotkeyController.shared
     @State private var launch = LaunchAtLoginModel()
-    @State private var hotkeyMessage: String?
+    @State private var hotkeyMessage: (action: HotkeyAction, text: String)?
     @AppStorage(CaptureSettings.dimKey) private var dimMode = CaptureSettings.dimMode
     @AppStorage(CaptureSettings.autosaveKey) private var autosave = true
     @AppStorage(CaptureSettings.openEditorKey) private var openEditor = false
@@ -37,25 +37,16 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            LabeledContent("Capture shortcut") {
-                HStack {
-                    Button(controller.isRecording ? "Press a shortcut..." : controller.hotkey.displayString) {
-                        toggleRecording()
-                    }
-                    .frame(minWidth: 140)
-                    Button("Reset") {
-                        controller.cancelRecording()
-                        controller.setHotkey(.defaultCapture)
-                        hotkeyMessage = nil
-                    }
-                    .disabled(controller.hotkey == .defaultCapture && !controller.isRecording)
+            ForEach(HotkeyAction.allCases, id: \.self) { action in
+                shortcutRow(action)
+                if let hotkeyMessage, hotkeyMessage.action == action {
+                    Text(hotkeyMessage.text).font(.caption).foregroundStyle(.red)
                 }
             }
-            if let hotkeyMessage {
-                Text(hotkeyMessage).font(.caption).foregroundStyle(.red)
-            }
+            Text("Full screen captures the display under the pointer, straight to the clipboard and history.")
+                .font(.caption).foregroundStyle(.secondary)
             if controller.mode == .carbon {
-                Text("Accessibility is not granted, so macOS may still open its own screenshot toolbar for Command-Shift-5.")
+                Text("Accessibility is not granted, so a shortcut macOS uses itself (such as Command-Shift-5) may still open the system's screenshot tools.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Open Accessibility Settings") {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -141,15 +132,46 @@ struct SettingsView: View {
         folder = url
     }
 
-    private func toggleRecording() {
-        if controller.isRecording {
+    /// The shortcut button (click to record a new one) and Reset for area capture or Clear for full screen.
+    private func shortcutRow(_ action: HotkeyAction) -> some View {
+        LabeledContent(action.title) {
+            HStack {
+                Button(controller.recording == action ? "Press a shortcut..."
+                       : controller.hotkeys[action]?.displayString ?? "Record Shortcut") {
+                    toggleRecording(action)
+                }
+                .frame(minWidth: 140)
+                if let fallback = action.defaultHotkey {
+                    Button("Reset") {
+                        controller.cancelRecording()
+                        hotkeyMessage = nil
+                        if !controller.setHotkey(fallback, for: action), let other = controller.owner(of: fallback, besides: action) {
+                            hotkeyMessage = (action, "\(fallback.displayString) is used by \(other.title). Change that one first.")
+                        }
+                    }
+                    .disabled(controller.hotkeys[action] == fallback && controller.recording != action)
+                } else {
+                    Button("Clear") {
+                        controller.cancelRecording()
+                        controller.setHotkey(nil, for: action)
+                        hotkeyMessage = nil
+                    }
+                    .disabled(controller.hotkeys[action] == nil && controller.recording != action)
+                }
+            }
+        }
+    }
+
+    private func toggleRecording(_ action: HotkeyAction) {
+        if controller.recording == action {
             controller.cancelRecording()
             return
         }
         hotkeyMessage = nil
-        controller.beginRecording { outcome in
+        controller.beginRecording(for: action) { outcome in
             switch outcome {
-            case .unsupported: hotkeyMessage = "Use at least one modifier (Command, Option, Control or Shift) with a key."
+            case .unsupported: hotkeyMessage = (action, "Use at least one modifier (Command, Option, Control or Shift) with a key.")
+            case .inUse(let other): hotkeyMessage = (action, "Already used by \(other.title). Press another shortcut.")
             case .recorded, .cancelled: hotkeyMessage = nil
             }
         }

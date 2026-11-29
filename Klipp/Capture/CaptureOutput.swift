@@ -101,15 +101,13 @@ final class CaptureOutput {
 
 /// Prepares one capture off the main thread, once: its own copy of the pixels (the original, kept
 /// for editing) and the finished image with rounded corners, encoded as PNG. Also the clipboard's
-/// data provider: an app that pastes before the encode finishes waits for it; TIFF is made only if
-/// an app asks for it.
+/// data provider: an app that pastes before the encode finishes waits for it; TIFF is made from the
+/// PNG only if an app asks for it, so the finished bitmap is not kept (31 MB for a 5K screen).
 final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
     private let condition = NSCondition()
-    private var result: (own: CGImage, finished: CGImage, png: Data)?
-    private let scale: CGFloat
+    private var result: (own: CGImage, png: Data)?
 
     init(image: CGImage, scale: CGFloat) {
-        self.scale = scale
         super.init()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let own = Self.copy(image) ?? image
@@ -118,18 +116,13 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
             let png = Self.encode(finished, scale: scale)
             Log.clipboard.info("png encoded \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
             condition.lock()
-            result = (own, finished, png)
+            result = (own, png)
             condition.broadcast()
             condition.unlock()
         }
     }
 
     func wait() -> (own: CGImage, png: Data) {
-        let r = waitAll()
-        return (r.own, r.png)
-    }
-
-    private func waitAll() -> (own: CGImage, finished: CGImage, png: Data) {
         condition.lock()
         defer { condition.unlock() }
         while result == nil { condition.wait() }
@@ -141,11 +134,11 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        let (_, finished, png) = waitAll()
+        let (_, png) = wait()
         Log.clipboard.info("paste requested type=\(type.rawValue, privacy: .public)")
         switch type {
         case .png: item.setData(png, forType: .png)
-        case .tiff: if let tiff = Self.bitmap(finished, scale: scale).tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        case .tiff: if let tiff = NSBitmapImageRep(data: png)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
         default: break
         }
     }

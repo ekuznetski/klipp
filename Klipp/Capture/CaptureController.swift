@@ -12,6 +12,8 @@ final class CaptureController {
     /// Incremented per capture so frames from a cancelled capture never reach a newer one.
     private var session = 0
     private var askingPermission = false
+    /// A capture without the overlay (full screen, recapture) is being grabbed: further presses wait.
+    private var grabbingDisplay = false
     /// The app that was active when the capture started; it gets the focus back afterwards.
     private var previousApp: NSRunningApplication?
     private var cursorHidden = false
@@ -46,8 +48,8 @@ final class CaptureController {
     var isCapturing: Bool { !overlays.isEmpty }
 
     func start() {
-        guard !isCapturing, !askingPermission else {
-            Log.capture.notice("start ignored capturing=\(self.isCapturing, privacy: .public) askingPermission=\(self.askingPermission, privacy: .public)")
+        guard !isCapturing, !grabbingDisplay, !askingPermission else {
+            Log.capture.notice("start ignored grabbing=\(self.grabbingDisplay, privacy: .public) capturing=\(self.isCapturing, privacy: .public) askingPermission=\(self.askingPermission, privacy: .public)")
             return
         }
         askingPermission = true
@@ -198,9 +200,37 @@ final class CaptureController {
         return local.offsetBy(dx: screenFrame.minX, dy: primaryHeight - screenFrame.maxY)
     }
 
+    /// The whole display under the pointer, without the overlay: to the clipboard, history and preview
+    /// like any capture. Klipp's own windows (preview, pins, editor) are left out by the grabber.
+    func captureFullScreen() {
+        guard !isCapturing, !grabbingDisplay, !askingPermission else {
+            Log.capture.notice("full screen ignored grabbing=\(self.grabbingDisplay, privacy: .public) capturing=\(self.isCapturing, privacy: .public)")
+            return
+        }
+        askingPermission = true
+        let granted = CapturePermission.ensureGranted()
+        askingPermission = false
+        guard granted else { Log.capture.error("full screen: screen recording not granted"); return }
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main,
+              let id = screen.displayID else { return }
+        let width = screen.frame.width
+        let front = NSWorkspace.shared.frontmostApplication
+        let source = CaptureSource(app: front?.localizedName ?? "", bundleID: front?.bundleIdentifier)
+        grabbingDisplay = true
+        Log.capture.notice("full screen display=\(id, privacy: .public)")
+        grabber.grabAll([id]) { [weak self] _, result in
+            self?.grabbingDisplay = false
+            switch result {
+            case .success(let image): CaptureOutput.shared.deliver(image, scale: CGFloat(image.width) / width, source: source)
+            case .failure(let error): Self.report(error)
+            }
+        }
+    }
+
     /// Takes the same area again, without the overlay: for before/after shots framed identically.
     func recapture(_ area: CGRect) {
-        guard !isCapturing, CGPreflightScreenCaptureAccess() else { return }
+        guard !isCapturing, !grabbingDisplay, CGPreflightScreenCaptureAccess() else { return }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let middle = CGPoint(x: area.midX, y: area.midY)
         guard let screen = NSScreen.screens.first(where: {
@@ -213,7 +243,9 @@ final class CaptureController {
         var source = Self.onScreenWindows().first { $0.frame.contains(middle) }?.source ?? CaptureSource(app: "")
         source.area = area
         Log.capture.notice("recapture \(String(describing: area), privacy: .public) display=\(id, privacy: .public)")
-        grabber.grabAll([id]) { _, result in
+        grabbingDisplay = true
+        grabber.grabAll([id]) { [weak self] _, result in
+            self?.grabbingDisplay = false
             guard case .success(let image) = result else { return }
             let pixels = CaptureGeometry.pixelRect(forSelection: local, screenSize: screen.frame.size,
                                                    imageSize: CGSize(width: image.width, height: image.height))

@@ -15,6 +15,8 @@ enum MainMenu {
 
         let file = NSMenu(title: "File")
         file.addItem(withTitle: "Save to History", action: #selector(EditorWindowController.saveDocument(_:)), keyEquivalent: "s")
+        let pin = file.addItem(withTitle: "Pin on Top", action: #selector(EditorWindowController.pinOnTop(_:)), keyEquivalent: "p")
+        pin.keyEquivalentModifierMask = [.command, .shift]
         main.addItem(submenu(file, title: "File"))
 
         let edit = NSMenu(title: "Edit")

@@ -284,6 +284,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onRedactMode = { [weak canvas] m in canvas?.apply(redactMode: m) }
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
         toolbar.onCopyText = { [weak self] in self?.copyText(nil) }
+        toolbar.onPin = { [weak self] in self?.pinOnTop(nil) }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
         toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
         let zoomPill = ZoomPill()
@@ -677,6 +678,18 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 ctx.duration = 0.4
                 box.animator().alphaValue = 0
             }, completionHandler: { box.removeFromSuperview() })
+        }
+    }
+
+    /// Floats the image with its annotations above all windows, centred on the editor.
+    @objc func pinOnTop(_ sender: Any?) {
+        guard let canvas, let window else { return }
+        canvas.commitText()
+        let shapes = canvas.model.shapes, crop = canvas.model.crop, original = canvas.original, renderer = canvas.renderer
+        let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let flat = renderer.flatten(shapes, original: original, crop: crop) else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { PinWindow.show(flat, scale: renderer.scale, center: center) } }
         }
     }
 

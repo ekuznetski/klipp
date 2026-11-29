@@ -4,21 +4,24 @@ import KlippCore
 import Observation
 import OSLog
 
-/// Owns the capture hotkey: the event tap when Accessibility is granted, the Carbon registration until then.
+/// Owns the global shortcuts (area capture, full-screen capture): the event tap when Accessibility is
+/// granted, Carbon registrations until then.
 @MainActor @Observable
 final class HotkeyController {
     static let shared = HotkeyController()
 
     enum Mode { case stopped, carbon, eventTap }
 
-    private(set) var hotkey: Hotkey
+    private(set) var hotkeys: [HotkeyAction: Hotkey]
     private(set) var mode: Mode = .stopped
-    private(set) var isRecording = false
+    /// The action whose shortcut is being recorded; every shortcut is paused meanwhile.
+    private(set) var recording: HotkeyAction?
+    var isRecording: Bool { recording != nil }
 
     @ObservationIgnored private let store = HotkeyStore()
     @ObservationIgnored private let tap: HotkeyEventTap
-    @ObservationIgnored private var carbon: CarbonHotkey!
-    @ObservationIgnored private var onCapture: (@MainActor () -> Void)?
+    @ObservationIgnored private var carbon: [HotkeyAction: CarbonHotkey] = [:]
+    @ObservationIgnored private var onFire: (@MainActor (HotkeyAction) -> Void)?
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var tapFailedWhileTrusted = false
     @ObservationIgnored private var recordCallback: (@MainActor (HotkeyRecorder.Outcome) -> Void)?
@@ -28,42 +31,63 @@ final class HotkeyController {
     private static let explainedKey = "accessibilityExplained"
 
     private init() {
-        hotkey = store.load()
-        tap = HotkeyEventTap { Task { @MainActor in HotkeyController.shared.fire() } }
-        carbon = CarbonHotkey { HotkeyController.shared.fire() }
-    }
-
-    /// Call once at launch. Safe to call again: the handler is replaced and the mode re-evaluated.
-    func start(onCapture: @escaping @MainActor () -> Void) {
-        self.onCapture = onCapture
-        applyMode()
-    }
-
-    func setHotkey(_ new: Hotkey) {
-        guard new.isValid else { return }
-        hotkey = new
-        store.save(new)
-        switch mode {
-        case .eventTap: tap.setHotkey(new)
-        case .carbon: if !isRecording { carbon.register(new) }
-        case .stopped: break
+        hotkeys = store.loadAll()
+        tap = HotkeyEventTap { action in Task { @MainActor in HotkeyController.shared.fire(action) } }
+        // Carbon ids: 1 area capture, 2 the preview's Esc, 3 full screen.
+        for (action, id) in [(HotkeyAction.capture, UInt32(1)), (.captureFullScreen, 3)] {
+            carbon[action] = CarbonHotkey(id: id) { HotkeyController.shared.fire(action) }
         }
     }
 
+    /// Call once at launch. Safe to call again: the handler is replaced and the mode re-evaluated.
+    func start(onFire: @escaping @MainActor (HotkeyAction) -> Void) {
+        self.onFire = onFire
+        applyMode()
+    }
+
+    /// The action that already uses `hotkey`, other than `action`.
+    func owner(of hotkey: Hotkey, besides action: HotkeyAction) -> HotkeyAction? {
+        hotkeys.first { $0.key != action && $0.value == hotkey }?.key
+    }
+
+    /// Sets (or with nil clears) one action's shortcut. Refused when another action already has it.
+    @discardableResult
+    func setHotkey(_ new: Hotkey?, for action: HotkeyAction) -> Bool {
+        if let new, !new.isValid || owner(of: new, besides: action) != nil { return false }
+        hotkeys[action] = new
+        store.save(new, for: action)
+        switch mode {
+        case .eventTap: tap.setHotkeys(hotkeys)
+        case .carbon: if !isRecording { registerCarbon() }
+        case .stopped: break
+        }
+        return true
+    }
+
+    private func registerCarbon() {
+        for action in HotkeyAction.allCases {
+            if let h = hotkeys[action] { carbon[action]?.register(h) } else { carbon[action]?.unregister() }
+        }
+    }
+
+    private func unregisterCarbon() { carbon.values.forEach { $0.unregister() } }
+
     // MARK: Mode
 
-    private func fire() {
-        log.notice("hotkey fired mode=\(String(describing: self.mode), privacy: .public)")
-        onCapture?()
+    private func fire(_ action: HotkeyAction) {
+        // A press that slipped in while recording started belongs to the recorder, not to a capture.
+        guard !isRecording else { return }
+        log.notice("hotkey fired action=\(action.rawValue, privacy: .public) mode=\(String(describing: self.mode), privacy: .public)")
+        onFire?(action)
     }
 
     private func applyMode() {
         let trusted = AXIsProcessTrusted()
         if !trusted { tapFailedWhileTrusted = false }
-        if trusted, !tapFailedWhileTrusted, tap.start(hotkey: hotkey) {
-            carbon.unregister()
+        if trusted, !tapFailedWhileTrusted, tap.start(hotkeys: hotkeys) {
+            unregisterCarbon()
             mode = .eventTap
-            log.notice("event tap active hotkey=\(self.hotkey.displayString, privacy: .public)")
+            log.notice("event tap active hotkeys=\(self.hotkeys.map { "\($0.key.rawValue)=\($0.value.displayString)" }.sorted().joined(separator: ","), privacy: .public)")
             AccessibilityExplanationWindow.shared.close()
             if isRecording { attachRecorder() }
             startPolling()
@@ -75,7 +99,8 @@ final class HotkeyController {
         if mode == .eventTap { tap.stop() }
         mode = .carbon
         log.notice("carbon hotkey trusted=\(trusted, privacy: .public) tapFailed=\(self.tapFailedWhileTrusted, privacy: .public)")
-        if !isRecording { carbon.register(hotkey) }
+        // Recording moves with the mode: from the tap's handler to a local monitor.
+        if isRecording { attachRecorder() } else { registerCarbon() }
         startPolling()
         if !AXIsProcessTrusted(), !UserDefaults.standard.bool(forKey: Self.explainedKey) {
             UserDefaults.standard.set(true, forKey: Self.explainedKey)
@@ -109,22 +134,23 @@ final class HotkeyController {
 
     // MARK: Recording
 
-    /// Reports `.recorded` and `.cancelled` once, then stops. `.unsupported` is reported and recording continues.
-    /// The hotkey is paused meanwhile, so pressing the current combo records it instead of capturing.
-    func beginRecording(_ callback: @escaping @MainActor (HotkeyRecorder.Outcome) -> Void) {
+    /// Reports `.recorded` and `.cancelled` once, then stops. `.unsupported` and `.inUse` are reported
+    /// and recording continues. Every shortcut is paused meanwhile, so pressing a current combo records
+    /// it instead of capturing.
+    func beginRecording(for action: HotkeyAction, _ callback: @escaping @MainActor (HotkeyRecorder.Outcome) -> Void) {
         if isRecording { cancelRecording() }
-        isRecording = true
+        recording = action
         recordCallback = callback
-        carbon.unregister()
+        unregisterCarbon()
         attachRecorder()
     }
 
     func cancelRecording() {
         guard isRecording else { return }
         detachRecorder()
-        isRecording = false
+        recording = nil
         recordCallback = nil
-        if mode == .carbon { carbon.register(hotkey) }
+        if mode == .carbon { registerCarbon() }
     }
 
     /// With the tap running, key presses are taken from it so even combos the system reserves can be recorded.
@@ -153,10 +179,15 @@ final class HotkeyController {
     }
 
     private func recorded(_ outcome: HotkeyRecorder.Outcome) {
-        guard isRecording, let callback = recordCallback else { return }
-        if outcome != .unsupported {
+        guard let action = recording, let callback = recordCallback else { return }
+        var outcome = outcome
+        if case .recorded(let hotkey) = outcome, let other = owner(of: hotkey, besides: action) { outcome = .inUse(other) }
+        switch outcome {
+        case .unsupported, .inUse: break
+        case .recorded(let hotkey):
             cancelRecording()
-            if case .recorded(let hotkey) = outcome { setHotkey(hotkey) }
+            setHotkey(hotkey, for: action)
+        case .cancelled: cancelRecording()
         }
         callback(outcome)
     }

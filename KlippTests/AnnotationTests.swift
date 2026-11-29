@@ -361,3 +361,42 @@ struct AnnotationTests {
         return Int(ctx.data!.assumingMemoryBound(to: UInt8.self)[3])
     }
 }
+
+@Suite struct ArrowBendTests {
+    let from = CGPoint(x: 0, y: 0), to = CGPoint(x: 100, y: 0)
+
+    @Test func oldArrowsWithoutBendDecodeStraight() throws {
+        var a = Annotation(kind: .arrow(from: from, to: to), color: RGBA(1, 0, 0), size: .medium)
+        let json = String(data: try JSONEncoder().encode(a), encoding: .utf8)!
+        #expect(!json.contains("bend"))
+        a = try JSONDecoder().decode(Annotation.self, from: Data(json.utf8))
+        #expect(a.bend == nil)
+        #expect(AnnotationRenderer(scale: 1).arrowShaft(a) == [from, to])
+    }
+
+    @Test func handleFollowsTheBendAndDraggingItBackStraightens() {
+        var a = Annotation(kind: .arrow(from: from, to: to), color: RGBA(1, 0, 0), size: .medium)
+        a.bend = AnnotationRenderer.bend(from: from, to: to, through: CGPoint(x: 50, y: 20), straightWithin: 2)
+        let h = AnnotationRenderer.bendHandle(a)
+        #expect(abs(h.x - 50) < 0.001 && abs(h.y - 20) < 0.001)
+        // The curve passes through the handle.
+        let mid = AnnotationRenderer(scale: 1).arrowShaft(a)[16]
+        #expect(abs(mid.y - 20) < 0.001)
+        #expect(AnnotationRenderer.bend(from: from, to: to, through: CGPoint(x: 50, y: 1), straightWithin: 2) == 0)
+    }
+
+    @Test func bendSurvivesMovingAnEnd() {
+        var a = Annotation(kind: .arrow(from: from, to: to), color: RGBA(1, 0, 0), size: .medium)
+        a.bend = 0.4
+        a.kind = .arrow(from: from, to: CGPoint(x: 200, y: 0))
+        #expect(abs(AnnotationRenderer.bendHandle(a).y - 40) < 0.001)
+    }
+
+    @Test func bentArrowIsPickedOnItsCurveNotOnTheChord() {
+        var a = Annotation(kind: .arrow(from: from, to: to), color: RGBA(1, 0, 0), size: .small)
+        a.bend = 0.8
+        let r = AnnotationRenderer(scale: 1)
+        #expect(r.hitTest(a, at: CGPoint(x: 50, y: 40)))
+        #expect(!r.hitTest(a, at: CGPoint(x: 50, y: 0)))
+    }
+}

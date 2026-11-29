@@ -2,7 +2,7 @@ import AppKit
 import KlippCore
 
 @main @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let capture = CaptureController()
 
@@ -20,15 +20,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
+        menu.addItem(withTitle: "Capture Area", action: #selector(captureArea), keyEquivalent: "").tag = 1
+        menu.addItem(withTitle: "Capture Full Screen", action: #selector(captureFullScreen), keyEquivalent: "").tag = 2
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "")
         menu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Klipp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.delegate = self
         item.menu = menu
         statusItem = item
         MainMenu.install()
         HistoryCleaner.start()
-        HotkeyController.shared.start(onCapture: { [weak self] in self?.capture.start() })
+        HotkeyController.shared.start { [weak self] action in
+            switch action {
+            case .capture: self?.capture.start()
+            case .captureFullScreen: self?.capture.captureFullScreen()
+            }
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -38,5 +47,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openKlipp() { EditorWindowController.shared.openLatest() }
+    @objc private func captureArea() { capture.start() }
+    @objc private func captureFullScreen() { capture.captureFullScreen() }
+
+    /// The capture items show the current shortcuts, which can change in Settings at any time.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        for (tag, action) in [(1, HotkeyAction.capture), (2, .captureFullScreen)] {
+            guard let item = menu.item(withTag: tag) else { continue }
+            let key = HotkeyController.shared.hotkeys[action].flatMap { h in
+                HotkeyKeyMap.name(for: h.keyCode).map { ($0.count == 1 ? $0.lowercased() : "", h.modifiers) }
+            }
+            item.keyEquivalent = key?.0 ?? ""
+            var mask: NSEvent.ModifierFlags = []
+            if let mods = key?.1 {
+                if mods.contains(.command) { mask.insert(.command) }
+                if mods.contains(.shift) { mask.insert(.shift) }
+                if mods.contains(.option) { mask.insert(.option) }
+                if mods.contains(.control) { mask.insert(.control) }
+            }
+            item.keyEquivalentModifierMask = mask
+        }
+    }
     @objc func openSettings() { SettingsWindowController.shared.show() }
 }
