@@ -308,11 +308,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
         ctx.setLineWidth(lw)
         ctx.setLineDash(phase: 0, lengths: [4 * lw, 3 * lw])
-        // A turned shape gets a turned outline.
-        ctx.saveGState()
-        ctx.concatenate(renderer.transform(a))
-        ctx.stroke(outline(a))
-        ctx.restoreGState()
+        // A turned shape gets a turned outline, turned as a path (see AnnotationRenderer.draw).
+        var t = renderer.transform(a)
+        ctx.addPath(CGPath(rect: outline(a), transform: &t))
+        ctx.strokePath()
         ctx.setLineDash(phase: 0, lengths: [])
         for p in (withHandles ? handles(a) : []).map(\.point) {
             let r = CGRect(x: p.x - handleSize / 2, y: p.y - handleSize / 2, width: handleSize, height: handleSize)

@@ -188,7 +188,10 @@ public struct AnnotationRenderer: Sendable {
     public func draw(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool = true) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        ctx.concatenate(transform(a))
+        // Outlines are turned as paths, never by turning the context: on screen (a layer-backed
+        // view) a stroke drawn under a turned context loses the tips of its corners, cut flat where
+        // the stroke reaches past the path. Fills, letters and images are drawn turned as they are.
+        var t = transform(a)
         let w = lineWidth(a)
         switch a.kind {
         case .arrow:
@@ -228,24 +231,28 @@ public struct AnnotationRenderer: Sendable {
             ctx.setLineWidth(w)
             ctx.setLineJoin(.round)
             let radius = min(cornerRadius + w / 2, rect.width / 2, rect.height / 2)
-            ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: &t))
             ctx.strokePath()
         case .ellipse(let r):
             ctx.setStrokeColor(a.color.cgColor)
             ctx.setLineWidth(w)
-            ctx.strokeEllipse(in: r.standardized)
+            ctx.addPath(CGPath(ellipseIn: r.standardized, transform: &t))
+            ctx.strokePath()
         case .text:
+            ctx.concatenate(t)
             guard let layout = fillTextBackground(a, in: ctx) else { return }
             drawLines(layout, color: textInk(a).cgColor, in: ctx)
         case .pixelate(let r):
             if a.rotation ?? 0 == 0 {
                 drawPixelated(original, rect: r.standardized.integral, in: ctx)
             } else {
-                drawPixelated(original, rect: r.standardized, turn: transform(a), in: ctx)
+                ctx.concatenate(t)
+                drawPixelated(original, rect: r.standardized, turn: t, in: ctx)
             }
         case .solid(let r):
             ctx.setFillColor(a.color.cgColor)
-            ctx.fill(r.standardized)
+            ctx.addPath(CGPath(rect: r.standardized, transform: &t))
+            ctx.fillPath()
         case .counter(let c, let n):
             let d = counterDiameter(a)
             let circle = CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d)
