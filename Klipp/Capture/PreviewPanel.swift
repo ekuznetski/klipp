@@ -157,8 +157,10 @@ private final class PreviewView: NSView, NSDraggingSource {
     private let hoverLayer = CALayer()
     private let editPill = CALayer()
     private let editLabel = CATextLayer()
-    private let closeButton = NSButton()
-    private let pinButton = NSButton()
+    private lazy var closeButton = CornerButton(symbol: "xmark.circle.fill", label: "Close", tooltip: "Close",
+                                                corner: .topRight, inset: 8) { [weak self] in self?.onClose?() }
+    private lazy var pinButton = CornerButton(symbol: "pin.circle.fill", label: "Pin on Top", tooltip: "Pin on top of all windows",
+                                              corner: .topLeft, inset: 8) { [weak self] in self?.pinClicked() }
     private var mouseDownPoint: CGPoint?
 
     override init(frame: CGRect) {
@@ -188,45 +190,10 @@ private final class PreviewView: NSView, NSDraggingSource {
         hoverLayer.addSublayer(editPill)
         layer?.addSublayer(hoverLayer)
 
-        // White cross on a half-dark disc: lighter than a solid white button.
-        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-                .applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.5)])))
-        closeButton.imagePosition = .imageOnly
-        closeButton.imageScaling = .scaleProportionallyDown
-        closeButton.isBordered = false
-        closeButton.target = self
-        closeButton.action = #selector(closeClicked)
-        closeButton.isHidden = true
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(closeButton)
-        NSLayoutConstraint.activate([
-            // Square, with the same gap above and to the right, so the cross sits centred in its corner.
-            closeButton.widthAnchor.constraint(equalToConstant: 20),
-            closeButton.heightAnchor.constraint(equalToConstant: 20),
-            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-        ])
-
-        // The same disc as the close button, in the opposite corner, so neither is hit by mistake.
-        pinButton.image = NSImage(systemSymbolName: "pin.circle.fill", accessibilityDescription: "Pin on Top")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-                .applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.5)])))
-        pinButton.imagePosition = .imageOnly
-        pinButton.imageScaling = .scaleProportionallyDown
-        pinButton.isBordered = false
-        pinButton.toolTip = "Pin on top of all windows"
-        pinButton.target = self
-        pinButton.action = #selector(pinClicked)
-        pinButton.isHidden = true
-        pinButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(pinButton)
-        NSLayoutConstraint.activate([
-            pinButton.widthAnchor.constraint(equalToConstant: 20),
-            pinButton.heightAnchor.constraint(equalToConstant: 20),
-            pinButton.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            pinButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-        ])
+        // Big corner targets: the close button top right, the pin in the opposite corner so neither
+        // is hit by mistake.
+        closeButton.place(in: self)
+        pinButton.place(in: self)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -309,8 +276,7 @@ private final class PreviewView: NSView, NSDraggingSource {
     override func mouseMoved(with event: NSEvent) { if closeButton.isHidden { setHovered(true) } }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    @objc private func closeClicked() { onClose?() }
-    @objc private func pinClicked() { if let image { onPin?(image) } }
+    private func pinClicked() { if let image { onPin?(image) } }
 
     override func mouseDown(with event: NSEvent) { mouseDownPoint = event.locationInWindow }
 
