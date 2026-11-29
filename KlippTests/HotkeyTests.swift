@@ -59,6 +59,32 @@ struct HotkeyTests {
         defaults.set("garbage", forKey: HotkeyStore.key)
         #expect(store.load() == .defaultCapture)
     }
+
+    @Test func fullScreenStartsUnsetAndClearingIsKept() throws {
+        let suite = "klipp.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HotkeyStore(defaults: defaults)
+        #expect(store.load(.captureFullScreen) == nil)
+        let f3 = Hotkey(modifiers: [.command, .shift], keyCode: 20)
+        store.save(f3, for: .captureFullScreen)
+        #expect(store.load(.captureFullScreen) == f3)
+        store.save(nil, for: .captureFullScreen)
+        #expect(store.load(.captureFullScreen) == nil)
+        // The area shortcut is untouched by the other action.
+        #expect(store.load(.capture) == .defaultCapture)
+    }
+
+    @Test func aDuplicateStoredShortcutIsDroppedForTheLaterAction() throws {
+        let suite = "klipp.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HotkeyStore(defaults: defaults)
+        store.save(.defaultCapture, for: .captureFullScreen)
+        let all = store.loadAll()
+        #expect(all[.capture] == .defaultCapture)
+        #expect(all[.captureFullScreen] == nil)
+    }
 }
 
 struct HotkeyMatcherTests {

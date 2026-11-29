@@ -2,7 +2,8 @@ import AppKit
 import KlippCore
 
 /// Thumbnail shown next to the cursor after a capture. Stays ~5 s, longer while hovered.
-/// Click opens the editor, drag drops the PNG file, the close button dismisses it.
+/// Click opens the editor, drag drops the PNG file, the close button dismisses it, the pin button
+/// (top left, opposite the close button) floats it above all windows.
 @MainActor
 final class PreviewPanel: NSPanel {
     static let shared = PreviewPanel()
@@ -30,12 +31,21 @@ final class PreviewPanel: NSPanel {
             if inside { self?.hideTimer?.invalidate(); self?.cancelFadeOut() } else { self?.scheduleHide() }
         }
         preview.onClose = { [weak self] in self?.dismiss(animated: true) }
+        preview.onPin = { [weak self] image in
+            guard let self else { return }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            dismiss()
+            PinWindow.show(image, scale: pinScale, center: center)
+        }
     }
 
+    private var pinScale: CGFloat = 2
+
     /// `fileURL` provides the file for dragging; it may be filled in later, once saving finishes.
-    func show(image: CGImage, scale _: CGFloat, near point: CGPoint, onOpen: @escaping () -> Void,
+    func show(image: CGImage, scale: CGFloat, near point: CGPoint, onOpen: @escaping () -> Void,
               fileURL: @escaping () -> URL?) {
         let size = PreviewHover.cardSize
+        pinScale = scale
         Log.preview.info("show \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public)")
         preview.configure(image: image, onOpen: { [weak self] in self?.dismiss(); onOpen() }, fileURL: fileURL)
 
@@ -138,6 +148,7 @@ final class PreviewPanel: NSPanel {
 private final class PreviewView: NSView, NSDraggingSource {
     var onHover: ((Bool) -> Void)?
     var onClose: (() -> Void)?
+    var onPin: ((CGImage) -> Void)?
     private var onOpen: (() -> Void)?
     private var fileURL: (() -> URL?)?
     private var image: CGImage?
@@ -147,6 +158,7 @@ private final class PreviewView: NSView, NSDraggingSource {
     private let editPill = CALayer()
     private let editLabel = CATextLayer()
     private let closeButton = NSButton()
+    private let pinButton = NSButton()
     private var mouseDownPoint: CGPoint?
 
     override init(frame: CGRect) {
@@ -195,6 +207,26 @@ private final class PreviewView: NSView, NSDraggingSource {
             closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
         ])
+
+        // The same disc as the close button, in the opposite corner, so neither is hit by mistake.
+        pinButton.image = NSImage(systemSymbolName: "pin.circle.fill", accessibilityDescription: "Pin on Top")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+                .applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.5)])))
+        pinButton.imagePosition = .imageOnly
+        pinButton.imageScaling = .scaleProportionallyDown
+        pinButton.isBordered = false
+        pinButton.toolTip = "Pin on top of all windows"
+        pinButton.target = self
+        pinButton.action = #selector(pinClicked)
+        pinButton.isHidden = true
+        pinButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(pinButton)
+        NSLayoutConstraint.activate([
+            pinButton.widthAnchor.constraint(equalToConstant: 20),
+            pinButton.heightAnchor.constraint(equalToConstant: 20),
+            pinButton.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            pinButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -236,6 +268,7 @@ private final class PreviewView: NSView, NSDraggingSource {
 
     func setHovered(_ hovered: Bool, animated: Bool = true) {
         closeButton.isHidden = !hovered
+        pinButton.isHidden = !hovered
         CATransaction.begin()
         CATransaction.setAnimationDuration(animated ? 0.15 : 0)
         CATransaction.setDisableActions(!animated)
@@ -277,6 +310,7 @@ private final class PreviewView: NSView, NSDraggingSource {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func closeClicked() { onClose?() }
+    @objc private func pinClicked() { if let image { onPin?(image) } }
 
     override func mouseDown(with event: NSEvent) { mouseDownPoint = event.locationInWindow }
 

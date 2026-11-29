@@ -20,10 +20,12 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     var onCopyText: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
+    var onPin: (() -> Void)?
 
     private let undoButton = EditorToolbar.iconButton("arrow.uturn.backward", "Undo (Cmd+Z)")
     private let redoButton = EditorToolbar.iconButton("arrow.uturn.forward", "Redo (Shift+Cmd+Z)")
     private let copyTextButton = EditorToolbar.iconButton("text.viewfinder", "Copy Text (Shift+Cmd+C)")
+    private let pinButton = EditorToolbar.iconButton("pin", "Pin on Top (Shift+Cmd+P)")
     private let overflowButton = EditorToolbar.iconButton("chevron.right.2", "More")
     private let row = NSStackView()
 
@@ -47,7 +49,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     /// Tool, symbol, name with its key (tooltip and VoiceOver), and the row-2 hint.
     private static let toolList: [(Tool, String, String, String)] = [
         (.select, "cursorarrow", "Select (V)", "Drag to select several · Shift-click adds · Alt-drag copies · Arrow keys move, Shift by 10"),
-        (.arrow, "arrow.up.right", "Arrow (A)", "Shift: 15° steps"),
+        (.arrow, "arrow.up.right", "Arrow (A)", "Shift: 15° steps · Drag the middle handle to bend"),
         (.pen, "scribble.variable", "Pen (P)", "Hold still to straighten · Shift: 15° steps"),
         (.marker, "highlighter", "Marker (H)", "Translucent highlight · Hold still to straighten · Shift: 15° steps"),
         (.rectangle, "rectangle", "Rectangle (R)", "Shift: square · Alt: from the centre"),
@@ -76,8 +78,16 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         tools.action = #selector(toolChanged)
 
         colorButton = Self.swatch(currentColor, tag: 0, target: self, action: #selector(colorButtonClicked(_:)))
-        colorButton.toolTip = "Colour"
         Self.setSelected(colorButton, true)
+        // The chevron says the swatch opens a palette; it opens the same one.
+        let chevron = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold))!, target: self, action: #selector(colorChevronClicked))
+        chevron.isBordered = false
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.setAccessibilityElement(false)
+        let colorGroup = NSStackView(views: [colorButton, chevron])
+        colorGroup.spacing = 3
+        setCurrent(currentColor)
 
         sizes.selectedSegment = 1
         sizes.target = self
@@ -113,6 +123,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         redact.isHidden = true
 
         copyTextButton.target = self; copyTextButton.action = #selector(copyTextClicked)
+        pinButton.target = self; pinButton.action = #selector(pinClicked)
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
         // The main action: the only accent-coloured control in the bar.
         copy.bezelColor = .controlAccentColor
@@ -128,15 +139,15 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         let sizesDivider = Self.divider(), historyDivider = Self.divider()
         // Buttons sit directly in the row, so a narrow window detaches them one at a time, keeping
         // whatever still fits; the detached ones are listed under ».
-        row.setViews([tools, Self.divider(), colorButton, sizesDivider, sizes, historyDivider,
-                      undoButton, redoButton, spacer, copyTextButton, copy, overflowButton], in: .leading)
+        row.setViews([tools, Self.divider(), colorGroup, sizesDivider, sizes, historyDivider,
+                      undoButton, redoButton, spacer, pinButton, copyTextButton, copy, overflowButton], in: .leading)
         row.spacing = 12
-        for v in [undoButton, redoButton] { row.setCustomSpacing(4, after: v) }
+        for v in [undoButton, redoButton, pinButton] { row.setCustomSpacing(4, after: v) }
         row.setCustomSpacing(8, after: copyTextButton)
         row.setCustomSpacing(4, after: copy)
-        // What goes first: copy text, redo, undo, then the sizes; tools, colour, Copy and » always stay.
+        // What goes first: copy text, pin, redo, undo, then the sizes; tools, colour, Copy and » always stay.
         row.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        for (views, priority) in [([copyTextButton], 450), ([redoButton], 480),
+        for (views, priority) in [([copyTextButton], 450), ([pinButton], 460), ([redoButton], 480),
                                   ([historyDivider, undoButton], 490), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
             views.forEach { row.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: priority), for: $0) }
         }
@@ -232,6 +243,9 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         if detached.contains(undoButton) { add("Undo", "z", enabled: undoButton.isEnabled) { [weak self] in self?.onUndo?() } }
         if detached.contains(redoButton) {
             add("Redo", "z", [.command, .shift], enabled: redoButton.isEnabled) { [weak self] in self?.onRedo?() }
+        }
+        if detached.contains(pinButton) {
+            add("Pin on Top", "p", [.command, .shift]) { [weak self] in self?.onPin?() }
         }
         if detached.contains(copyTextButton) {
             add("Copy Text", "c", [.command, .shift]) { [weak self] in self?.onCopyText?() }
@@ -347,7 +361,9 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     private func setCurrent(_ c: RGBA) {
         currentColor = c
         colorButton.layer?.sublayers?.first?.backgroundColor = c.cgColor
-        colorButton.toolTip = "Colour \(c.hex)"
+        colorButton.toolTip = "Colour: \(Self.colorName(c)) \(c.hex)"
+        colorButton.setAccessibilityLabel("Colour")
+        colorButton.setAccessibilityValue(Self.colorName(c))
     }
 
     /// A selected swatch gets a ring with a gap, so its own colour stays fully visible (an accent
@@ -393,10 +409,25 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     }
 
     /// The presets and the custom colour on top, the big grid under them, the system panel last.
+    /// Names for the preset and grid colours, for tooltips and VoiceOver; others show their HEX.
+    private static let colorNames: [String: String] = [
+        "#FF3B30": "Red", "#FF9500": "Orange", "#FFCC00": "Yellow", "#34C759": "Green", "#00C7BE": "Teal",
+        "#007AFF": "Blue", "#AF52DE": "Purple", "#FF2D55": "Pink", "#B3261E": "Dark Red", "#A2845E": "Brown",
+        "#8E8E00": "Olive", "#1E7B34": "Dark Green", "#00727A": "Dark Teal", "#1C3FAA": "Navy",
+        "#5E2B97": "Dark Purple", "#C2185B": "Raspberry", "#FFF59D": "Light Yellow", "#C8E6C9": "Light Green",
+        "#BBDEFB": "Light Blue", "#F8BBD0": "Light Pink", "#FFFFFF": "White", "#C7C7CC": "Light Grey",
+        "#8E8E93": "Grey", "#3A3A3C": "Dark Grey", "#000000": "Black",
+    ]
+
+    static func colorName(_ c: RGBA) -> String { colorNames[c.hex] ?? c.hex }
+
+    @objc private func colorChevronClicked() { colorButtonClicked(colorButton) }
+
     @objc private func colorButtonClicked(_ sender: NSButton) {
         func swatch(_ c: RGBA, _ tag: Int) -> NSButton {
             let b = Self.swatch(c, tag: tag, target: self, action: #selector(paletteClicked(_:)))
-            b.toolTip = c.hex
+            b.toolTip = Self.colorNames[c.hex].map { "\($0) \(c.hex)" } ?? c.hex
+            b.setAccessibilityLabel(Self.colorName(c))
             return b
         }
         var presets = RGBA.palette.enumerated().map { swatch($1, $0) }
@@ -408,10 +439,11 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         grid.rowSpacing = 10
         grid.columnSpacing = 10
         let all = RGBA.extendedPalette
+        var rows = [presets]
         for row in stride(from: 0, to: all.count, by: 8) {
-            grid.addRow(with: all[row..<min(row + 8, all.count)].enumerated().map { i, c in
-                swatch(c, Self.gridTag + row + i)
-            })
+            let line = all[row..<min(row + 8, all.count)].enumerated().map { i, c in swatch(c, Self.gridTag + row + i) }
+            rows.append(line)
+            grid.addRow(with: line)
         }
         let other = NSButton(title: "Other Colour…", target: self, action: #selector(otherColorClicked))
         other.bezelStyle = .inline
@@ -424,7 +456,8 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         // The popover takes its size from the view; the padding is set by constraints so it counts.
-        let container = NSView()
+        let container = PaletteKeyboardView(rows: rows,
+                                            start: presets.firstIndex { color(forTag: $0.tag) == currentColor } ?? 0)
         container.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
@@ -439,6 +472,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         pop.contentViewController = vc
         pop.behavior = .transient
         pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        container.window?.makeFirstResponder(container)
         popover = pop
     }
 
@@ -492,6 +526,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     }
     @objc private func copyClicked() { onCopy?() }
     @objc private func copyTextClicked() { onCopyText?() }
+    @objc private func pinClicked() { onPin?() }
     @objc private func redactChanged() {
         let mode = RedactMode.allCases[redact.selectedSegment]
         Self.savedRedactMode = mode
@@ -499,4 +534,48 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     }
     @objc private func undoClicked() { onUndo?() }
     @objc private func redoClicked() { onRedo?() }
+}
+
+/// The palette's keyboard: arrow keys move a focus ring over the swatches, Return or Space picks
+/// the focused one, Esc closes the popover (NSPopover's own).
+@MainActor
+private final class PaletteKeyboardView: NSView {
+    private let rows: [[NSButton]]
+    private var row = 0, column: Int
+    private var showsFocus = false
+
+    init(rows: [[NSButton]], start: Int) {
+        self.rows = rows
+        column = start
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 123: column -= 1
+        case 124: column += 1
+        case 125: row = min(row + 1, rows.count - 1)
+        case 126: row = max(row - 1, 0)
+        case 36, 76, 49:
+            if showsFocus { rows[row][min(column, rows[row].count - 1)].performClick(nil) }
+            return
+        default: super.keyDown(with: event); return
+        }
+        column = min(max(column, 0), rows[row].count - 1)
+        showsFocus = true
+        for (r, line) in rows.enumerated() {
+            for (c, b) in line.enumerated() {
+                guard let ring = b.layer else { continue }
+                // The current colour keeps its own ring (its fill is inset) when the focus moves on.
+                let isCurrent = (ring.sublayers?.first?.frame.width ?? 0) < ring.bounds.width
+                let focused = r == row && c == column
+                ring.borderColor = (focused ? NSColor.controlAccentColor : NSColor.labelColor).cgColor
+                ring.borderWidth = focused || isCurrent ? 2 : 0
+            }
+        }
+    }
 }

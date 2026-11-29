@@ -64,6 +64,8 @@ public enum HotkeyRecorder {
         case recorded(Hotkey)
         /// A key with no modifier, or one outside the key map. The UI says so instead of looking frozen.
         case unsupported
+        /// Already the shortcut of another action; the controller refuses it and keeps recording.
+        case inUse(HotkeyAction)
     }
 
     public static func evaluate(keyCode: UInt16, modifiers: HotkeyModifiers) -> Outcome {
@@ -73,17 +75,43 @@ public enum HotkeyRecorder {
     }
 }
 
+/// What a global shortcut does.
+public enum HotkeyAction: String, CaseIterable, Sendable {
+    case capture, captureFullScreen
+
+    /// Area capture starts on Cmd+Shift+5. Full screen starts with none: Cmd+Shift+3 is the system's
+    /// own until the owner turns that shortcut off.
+    public var defaultHotkey: Hotkey? { self == .capture ? .defaultCapture : nil }
+
+    public var title: String { self == .capture ? "Capture area" : "Capture full screen" }
+}
+
 public struct HotkeyStore {
     public static let key = "captureHotkey"
+    public static let fullScreenKey = "captureFullScreenHotkey"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    public func load() -> Hotkey {
-        defaults.string(forKey: Self.key).flatMap(Hotkey.parse) ?? .defaultCapture
+    private static func key(_ action: HotkeyAction) -> String { action == .capture ? key : fullScreenKey }
+
+    /// The stored shortcut; an empty string means cleared on purpose, nothing or garbage the default.
+    public func load(_ action: HotkeyAction = .capture) -> Hotkey? {
+        guard let stored = defaults.string(forKey: Self.key(action)) else { return action.defaultHotkey }
+        if stored.isEmpty { return nil }
+        return Hotkey.parse(stored) ?? action.defaultHotkey
     }
 
-    public func save(_ hotkey: Hotkey) {
-        defaults.set(hotkey.serialized, forKey: Self.key)
+    public func save(_ hotkey: Hotkey?, for action: HotkeyAction = .capture) {
+        defaults.set(hotkey?.serialized ?? "", forKey: Self.key(action))
+    }
+
+    /// Every action's shortcut, with any shortcut that duplicates an earlier action's dropped.
+    public func loadAll() -> [HotkeyAction: Hotkey] {
+        var all: [HotkeyAction: Hotkey] = [:]
+        for action in HotkeyAction.allCases {
+            if let h = load(action), !all.values.contains(h) { all[action] = h }
+        }
+        return all
     }
 }

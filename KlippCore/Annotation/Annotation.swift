@@ -95,6 +95,10 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public var tailBase: CGPoint?
     /// Arrows only; nil is the classic style, so older documents read unchanged.
     public var arrowStyle: ArrowStyle?
+    /// Arrows only: how far the curve bulges sideways, as a share of the arrow's length (the
+    /// quadratic control point's offset; the curve's middle sits at half of it). nil is straight,
+    /// or the ink style's own slight bow. Relative, so moving an end keeps the shape of the bend.
+    public var bend: Double?
 
     public init(id: UUID = UUID(), kind: Kind, color: RGBA, size: SizeLevel) {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)

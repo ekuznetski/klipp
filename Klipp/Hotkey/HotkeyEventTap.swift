@@ -15,27 +15,38 @@ final class HotkeyEventTap: @unchecked Sendable {
     typealias RecordHandler = @Sendable (_ keyCode: UInt16, _ modifiers: HotkeyModifiers) -> Void
 
     private let lock = NSLock()
-    private var matcher = HotkeyMatcher()
+    /// One matcher per action; every key event goes through all of them.
+    private var matchers: [HotkeyAction: HotkeyMatcher] = [:]
     private var recordHandler: RecordHandler?
-    private let onFire: @Sendable () -> Void
+    private let onFire: @Sendable (HotkeyAction) -> Void
 
     private var running = false
     private var runLoop: CFRunLoop?
     private var tap: CFMachPort?
 
-    init(onFire: @escaping @Sendable () -> Void) { self.onFire = onFire }
+    init(onFire: @escaping @Sendable (HotkeyAction) -> Void) { self.onFire = onFire }
 
     var isRunning: Bool { lock.withLock { running } }
 
-    func setHotkey(_ hotkey: Hotkey) { lock.withLock { matcher.hotkey = hotkey } }
+    func setHotkeys(_ hotkeys: [HotkeyAction: Hotkey]) {
+        lock.withLock {
+            for action in HotkeyAction.allCases { matchers[action, default: HotkeyMatcher()].hotkey = hotkeys[action] }
+        }
+    }
 
     /// While set, every key press is swallowed and handed to the handler instead of matching the hotkey.
-    func setRecordHandler(_ handler: RecordHandler?) { lock.withLock { recordHandler = handler } }
+    /// The matchers never see the key-up of a combo held across the switch, so they start over.
+    func setRecordHandler(_ handler: RecordHandler?) {
+        lock.withLock {
+            recordHandler = handler
+            for action in matchers.keys { matchers[action]?.reset() }
+        }
+    }
 
     /// Returns false when macOS refuses the tap (Accessibility missing, or a stale grant).
-    func start(hotkey: Hotkey) -> Bool {
-        if isRunning { setHotkey(hotkey); return true }
-        lock.withLock { matcher = HotkeyMatcher(hotkey: hotkey) }
+    func start(hotkeys: [HotkeyAction: Hotkey]) -> Bool {
+        setHotkeys(hotkeys)
+        if isRunning { return true }
 
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [self] in run(ready: ready) }
@@ -80,7 +91,7 @@ final class HotkeyEventTap: @unchecked Sendable {
             Log.hotkey.error("event tap disabled by \(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public), re-enabling")
             // Key-up events may have been lost while disabled: drop the held state so nothing stays swallowed.
             let tap = lock.withLock { () -> CFMachPort? in
-                matcher.reset()
+                for action in matchers.keys { matchers[action]?.reset() }
                 return self.tap
             }
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
@@ -92,21 +103,28 @@ final class HotkeyEventTap: @unchecked Sendable {
         let modifiers = HotkeyModifiers(flags: event.flags)
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
-        enum Action { case record(RecordHandler), verdict(HotkeyMatcher.Verdict) }
+        enum Action { case record(RecordHandler), verdict(consume: Bool, fire: HotkeyAction?) }
+        let now = ProcessInfo.processInfo.systemUptime
         let action = lock.withLock { () -> Action in
             if let recordHandler { return .record(recordHandler) }
             let phase: HotkeyMatcher.Phase = type == .keyDown ? .keyDown(isRepeat: isRepeat) : .keyUp
-            return .verdict(matcher.process(phase, keyCode: keyCode, modifiers: modifiers,
-                                            now: ProcessInfo.processInfo.systemUptime))
+            // Every matcher sees every event, so each one's held-key state stays right.
+            var consume = false, fire: HotkeyAction?
+            for a in HotkeyAction.allCases {
+                guard let v = matchers[a]?.process(phase, keyCode: keyCode, modifiers: modifiers, now: now) else { continue }
+                consume = consume || v.consume
+                if v.fire { fire = a }
+            }
+            return .verdict(consume: consume, fire: fire)
         }
 
         switch action {
         case .record(let handler):
             if type == .keyDown { handler(keyCode, modifiers) }
             return nil
-        case .verdict(let verdict):
-            if verdict.fire { onFire() }
-            return verdict.consume ? nil : Unmanaged.passUnretained(event)
+        case .verdict(let consume, let fire):
+            if let fire { onFire(fire) }
+            return consume ? nil : Unmanaged.passUnretained(event)
         }
     }
 }
