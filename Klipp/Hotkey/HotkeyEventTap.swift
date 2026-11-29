@@ -35,7 +35,13 @@ final class HotkeyEventTap: @unchecked Sendable {
     }
 
     /// While set, every key press is swallowed and handed to the handler instead of matching the hotkey.
-    func setRecordHandler(_ handler: RecordHandler?) { lock.withLock { recordHandler = handler } }
+    /// The matchers never see the key-up of a combo held across the switch, so they start over.
+    func setRecordHandler(_ handler: RecordHandler?) {
+        lock.withLock {
+            recordHandler = handler
+            for action in matchers.keys { matchers[action]?.reset() }
+        }
+    }
 
     /// Returns false when macOS refuses the tap (Accessibility missing, or a stale grant).
     func start(hotkeys: [HotkeyAction: Hotkey]) -> Bool {
