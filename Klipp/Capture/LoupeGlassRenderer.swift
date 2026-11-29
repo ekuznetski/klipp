@@ -19,6 +19,8 @@ final class LoupeGlassRenderer {
         var radiusPoints: Float
         var zoom: Float
         var glass: Float
+        var material: Float
+        var lightness: Float
     }
 
     let layer = CALayer()
@@ -84,6 +86,31 @@ final class LoupeGlassRenderer {
         texture = nil
     }
 
+    /// Brightness and busyness of the frame on a circle (image pixels): the mean luma (0-1) and its
+    /// standard deviation. `dimmed` says whether the overlay's 50% dim covers a point.
+    func backdrop(center: CGPoint, radius: CGFloat, dimmed: (CGPoint) -> Bool) -> (luma: CGFloat, spread: CGFloat)? {
+        guard let texture, let buffer = texture.buffer else { return nil }
+        let bytes = buffer.contents().assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = texture.bufferBytesPerRow
+        var values: [CGFloat] = []
+        values.reserveCapacity(Self.backdropSamples)
+        for i in 0..<Self.backdropSamples {
+            let angle = CGFloat(i) / CGFloat(Self.backdropSamples) * 2 * .pi
+            let point = CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+            let x = Int(point.x), y = Int(point.y)
+            guard x >= 0, y >= 0, x < texture.width, y < texture.height else { continue }
+            let pixel = bytes + y * bytesPerRow + x * 4  // B, G, R, X
+            let luma = (0.0722 * CGFloat(pixel[0]) + 0.7152 * CGFloat(pixel[1]) + 0.2126 * CGFloat(pixel[2])) / 255
+            values.append(dimmed(point) ? luma * 0.5 : luma)
+        }
+        guard !values.isEmpty else { return nil }
+        let mean = values.reduce(0, +) / CGFloat(values.count)
+        let variance = values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / CGFloat(values.count)
+        return (mean, variance.squareRoot())
+    }
+
+    private static let backdropSamples = 64
+
     func releaseImage() {
         texture = nil
         target = nil
@@ -92,7 +119,8 @@ final class LoupeGlassRenderer {
 
     /// Draws the rim for a loupe centred on `cursorPx` (image pixels, top left origin) and sets it
     /// as the layer contents. Call inside the transaction that moves the loupe.
-    func draw(cursorPx: CGPoint, pxPerViewPoint: CGFloat, zoom: CGFloat, glass: Bool) {
+    func draw(cursorPx: CGPoint, pxPerViewPoint: CGFloat, zoom: CGFloat, glass: Bool, material: CGFloat,
+              lightness: CGFloat) {
         guard let texture, let target, let colorSpace, let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -101,7 +129,8 @@ final class LoupeGlassRenderer {
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         var uniforms = Uniforms(cursorPx: SIMD2(Float(cursorPx.x), Float(cursorPx.y)),
                                 pxPerViewPoint: Float(pxPerViewPoint), radiusPoints: Float(side / 2),
-                                zoom: Float(zoom), glass: glass ? 1 : 0)
+                                zoom: Float(zoom), glass: glass ? 1 : 0, material: Float(material),
+                                lightness: Float(lightness))
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
