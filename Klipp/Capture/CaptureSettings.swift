@@ -10,6 +10,16 @@ enum DimMode: String, CaseIterable {
     case always
 }
 
+/// How the loupe next to the cursor looks during a capture.
+enum LoupeStyle: String, CaseIterable {
+    /// The glass lens: refraction at the rim, slight colour fringes, a hairline light.
+    case glass
+    /// The same 8x magnification, flat, with a thin even border.
+    case plain
+    /// No loupe; the crosshair and guides only.
+    case off
+}
+
 enum CaptureSettings {
     static let dimKey = "dimMode"
     /// The earlier on/off setting; read once so "off" stays off.
@@ -19,6 +29,7 @@ enum CaptureSettings {
     static let openEditorKey = "openEditorAfterCapture"
     static let retentionKey = "historyRetentionDays"
     static let previewSecondsKey = "previewVisibleSeconds"
+    static let loupeKey = "loupeStyle"
 
     static var dimMode: DimMode {
         let d = UserDefaults.standard
@@ -32,6 +43,10 @@ enum CaptureSettings {
 
     /// How long the preview stays after a capture; 0 keeps it until it is closed.
     static var previewSeconds: Int { UserDefaults.standard.object(forKey: previewSecondsKey) as? Int ?? 5 }
+
+    static var loupeStyle: LoupeStyle {
+        UserDefaults.standard.string(forKey: loupeKey).flatMap(LoupeStyle.init(rawValue:)) ?? .glass
+    }
 
     static let defaultFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Klipp", isDirectory: true)

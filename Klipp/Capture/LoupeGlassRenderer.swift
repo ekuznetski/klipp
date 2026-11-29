@@ -12,6 +12,7 @@ final class LoupeGlassRenderer {
         var pxPerViewPoint: Float
         var radiusPoints: Float
         var zoom: Float
+        var glass: Float
     }
 
     let layer = CAMetalLayer()
@@ -79,7 +80,7 @@ final class LoupeGlassRenderer {
     func releaseImage() { texture = nil }
 
     /// Draws the rim for a loupe centred on `cursorPx` (image pixels, top left origin).
-    func draw(cursorPx: CGPoint, pxPerViewPoint: CGFloat, zoom: CGFloat) {
+    func draw(cursorPx: CGPoint, pxPerViewPoint: CGFloat, zoom: CGFloat, glass: Bool) {
         guard let texture, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -88,7 +89,7 @@ final class LoupeGlassRenderer {
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         var uniforms = Uniforms(cursorPx: SIMD2(Float(cursorPx.x), Float(cursorPx.y)),
                                 pxPerViewPoint: Float(pxPerViewPoint), radiusPoints: Float(side / 2),
-                                zoom: Float(zoom))
+                                zoom: Float(zoom), glass: glass ? 1 : 0)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)

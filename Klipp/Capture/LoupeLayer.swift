@@ -16,8 +16,11 @@ final class LoupeLayer {
     private let cross = CAShapeLayer()
     private let renderer: LoupeGlassRenderer?
     private var frame: CGImage?
+    /// The glass lens, or a flat loupe with a thin border.
+    private let glass: Bool
 
-    init() {
+    init(glass: Bool) {
+        self.glass = glass
         let s = Self.size
         let bounds = CGRect(x: 0, y: 0, width: s, height: s)
         renderer = LoupeGlassRenderer(side: s)
@@ -72,7 +75,8 @@ final class LoupeLayer {
         }
         host.isHidden = false
         let imageScale = CGFloat(frame.width) / bounds.width
-        renderer?.draw(cursorPx: CGPoint(x: p.x * imageScale, y: p.y * imageScale), pxPerViewPoint: imageScale, zoom: Self.zoom)
+        renderer?.draw(cursorPx: CGPoint(x: p.x * imageScale, y: p.y * imageScale), pxPerViewPoint: imageScale, zoom: Self.zoom,
+                        glass: glass)
     }
 
     func releaseFrame() {
