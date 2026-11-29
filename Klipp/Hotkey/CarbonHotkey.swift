@@ -5,7 +5,12 @@ import OSLog
 private func carbonHotkeyHandler(_ callRef: EventHandlerCallRef?, _ event: EventRef?,
                                  _ userData: UnsafeMutableRawPointer?) -> OSStatus {
     guard let userData else { return OSStatus(eventNotHandledErr) }
+    var pressed = EventHotKeyID()
+    let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                   nil, MemoryLayout<EventHotKeyID>.size, nil, &pressed)
+    // Every instance's handler sees every hot key of the app: leave the others' keys to them.
     let hotkey = Unmanaged<CarbonHotkey>.fromOpaque(userData).takeUnretainedValue()
+    guard status == noErr, pressed.id == hotkey.id else { return OSStatus(eventNotHandledErr) }
     // Carbon delivers hot key events on the main thread.
     MainActor.assumeIsolated { hotkey.onFire() }
     return noErr
@@ -18,8 +23,13 @@ final class CarbonHotkey {
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private let onFireAction: @MainActor () -> Void
+    fileprivate nonisolated let id: UInt32
 
-    init(onFire: @escaping @MainActor () -> Void) { onFireAction = onFire }
+    /// `id` tells this registration apart from the app's other Carbon hot keys.
+    init(id: UInt32 = 1, onFire: @escaping @MainActor () -> Void) {
+        self.id = id
+        onFireAction = onFire
+    }
 
     fileprivate func onFire() { onFireAction() }
 
@@ -29,7 +39,7 @@ final class CarbonHotkey {
         var ref: EventHotKeyRef?
         let signature = "KLPP".utf8.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
         let status = RegisterEventHotKey(UInt32(hotkey.keyCode), carbonModifiers(hotkey.modifiers),
-                                         EventHotKeyID(signature: signature, id: 1),
+                                         EventHotKeyID(signature: signature, id: id),
                                          GetEventDispatcherTarget(), 0, &ref)
         if status == noErr { hotKeyRef = ref } else {
             Logger(subsystem: "com.ekuznetski.klipp", category: "hotkey")

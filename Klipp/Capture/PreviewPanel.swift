@@ -9,7 +9,11 @@ final class PreviewPanel: NSPanel {
 
     private let preview = PreviewView()
     private var hideTimer: Timer?
-    private static let visibleSeconds: TimeInterval = 5
+    /// Esc closes the preview while it is up; the app in front never gets that Esc.
+    private lazy var escape = CarbonHotkey(id: 2) { PreviewPanel.shared.dismiss(animated: true) }
+    private var escapeRegistered = false
+    /// A capture overlay handles Esc itself, so the preview gives the key up meanwhile.
+    var captureActive = false { didSet { updateEscape() } }
 
     private init() {
         // Non-activating, so dragging the preview into another app does not take focus from it.
@@ -45,8 +49,10 @@ final class PreviewPanel: NSPanel {
         setFrame(CGRect(origin: origin, size: size), display: true)
         // Fade and grow in slightly; the clipboard is already filled, this is only the visual.
         fadeGeneration += 1
+        dismissing = false
         alphaValue = 0
         orderFrontRegardless()
+        updateEscape()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -72,6 +78,8 @@ final class PreviewPanel: NSPanel {
         Log.preview.info("dismiss animated=\(animated, privacy: .public)")
         hideTimer?.invalidate()
         fadeGeneration += 1
+        dismissing = true
+        updateEscape()
         guard animated, isVisible else {
             orderOut(nil)
             preview.clear()
@@ -92,11 +100,23 @@ final class PreviewPanel: NSPanel {
     }
 
     private var fadeGeneration = 0
+    /// Set from dismiss until the next show; the fade-out still has the panel on screen.
+    private var dismissing = true
+
+    private func updateEscape() {
+        let wanted = !dismissing && !captureActive
+        guard wanted != escapeRegistered else { return }
+        escapeRegistered = wanted
+        if wanted { escape.register(Hotkey(modifiers: [], keyCode: 53)) } else { escape.unregister() }
+        Log.preview.info("escape \(wanted ? "grabbed" : "released", privacy: .public)")
+    }
 
     /// The mouse came back while the preview was fading out: keep it.
     private func cancelFadeOut() {
         guard isVisible, alphaValue < 1 else { return }
         fadeGeneration += 1
+        dismissing = false
+        updateEscape()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.1
             animator().alphaValue = 1
@@ -105,7 +125,11 @@ final class PreviewPanel: NSPanel {
 
     private func scheduleHide() {
         hideTimer?.invalidate()
-        hideTimer = Timer.scheduledTimer(withTimeInterval: Self.visibleSeconds, repeats: false) { _ in
+        // The cursor leaving a preview that is already going away must not start a timer.
+        guard !dismissing else { return }
+        let seconds = CaptureSettings.previewSeconds
+        guard seconds > 0 else { return }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(seconds), repeats: false) { _ in
             MainActor.assumeIsolated { PreviewPanel.shared.dismiss(animated: true) }
         }
     }

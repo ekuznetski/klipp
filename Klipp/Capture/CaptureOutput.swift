@@ -37,6 +37,10 @@ final class CaptureOutput {
         if CaptureSettings.openEditorAfterCapture {
             EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen)
         } else {
+            // An editor left open shows the new capture from now on, so Cmd+Tab lands on it.
+            if EditorWindowController.shared.isOpen {
+                EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen, background: true)
+            }
             PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
                                  onOpen: { EditorWindowController.shared.openLatest() },
                                  fileURL: { [weak self] in self?.dragURL() })

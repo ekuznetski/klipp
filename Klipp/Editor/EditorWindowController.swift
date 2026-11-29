@@ -101,16 +101,22 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         }
     }
 
-    func openUnsaved(_ image: CGImage, scale: CGFloat, id: Int) {
-        Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public)")
+    /// `background`: a new capture replaces what an editor left open shows, without bringing the editor
+    /// forward or touching the clipboard, so switching to Klipp later shows the newest screenshot.
+    func openUnsaved(_ image: CGImage, scale: CGFloat, id: Int, background: Bool = false) {
+        Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public) background=\(background, privacy: .public)")
         leaveCurrent()
         openGeneration += 1
+        pendingName = nil
         record = nil
         unsavedID = id
         let document = unsaved.flatMap { $0.id == id ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
-        show(original: image, document: document)
+        show(original: image, document: document, background: background)
         history?.select(nil)
     }
+
+    /// Whether an editor window is open (also when minimized), so a new capture should go into it.
+    var isOpen: Bool { window != nil }
 
     /// Finishes text editing and saves whatever is open before something else replaces it.
     private func leaveCurrent() {
@@ -120,11 +126,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         flushSave()
     }
 
-    private func show(original: CGImage, document: AnnotationDocument, keepFocus: Bool = false) {
+    private func show(original: CGImage, document: AnnotationDocument, keepFocus: Bool = false,
+                      background: Bool = false) {
         let switching = window?.isVisible == true
-        showWindow()
+        if !background { showWindow() }
         guard let canvas else { return }
-        if switching, let layer = scrollView?.layer {
+        if switching, !background, let layer = scrollView?.layer {
             // Another screenshot replaces the open one: a short cross-fade instead of a cut.
             let fade = CATransition()
             fade.type = .fade
@@ -140,6 +147,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         window?.contentView?.layoutSubtreeIfNeeded()
         fit()
         if !keepFocus { window?.makeFirstResponder(canvas) }
+        // The capture itself already put the screenshot on the clipboard.
+        if background { return }
         // A screenshot opened in the editor is about to be sent somewhere: it goes on the clipboard
         // now, and follows the edits from here on.
         scheduleClipboardUpdate(claim: true, delay: 0.05)
@@ -187,6 +196,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.isReleasedWhenClosed = false
+        // No zoom-in on open: the window appears at its final size.
+        w.animationBehavior = .none
         w.delegate = self
         w.setFrame(frame, display: false)
         // The navigator, the tools, the colours and Copy still fit; everything else folds away.

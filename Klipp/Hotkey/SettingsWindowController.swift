@@ -12,6 +12,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             w.title = "Klipp Settings"
             w.contentView = NSHostingView(rootView: SettingsView())
             w.isReleasedWhenClosed = false
+            // No zoom-in on open: the window appears at its final size.
+            w.animationBehavior = .none
             w.delegate = self
             w.center()
             window = w
