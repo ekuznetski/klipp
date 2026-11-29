@@ -1,6 +1,6 @@
 import AppKit
 
-/// The capture loupe: a glass lens over the frozen frame, drawn entirely by one Metal layer (one
+/// The capture loupe: a glass lens over the frozen frame, drawn entirely by one Metal render (one
 /// rendering path, so the centre can never show a seam) with the crosshair on top.
 ///
 /// Layer tree: host (soft shadow, unclipped) > clip (circle) > glass, crosshair.

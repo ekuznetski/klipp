@@ -2,8 +2,14 @@ import AppKit
 import Metal
 import QuartzCore
 
-/// Draws the glass lens of the loupe into a CAMetalLayer. The frozen frame is uploaded
-/// once per capture as a texture; a mouse move only draws one tiny frame with new uniforms.
+/// Draws the glass lens of the loupe with Metal into an offscreen texture and shows each finished
+/// frame as an immutable CGImage in a plain layer. The frozen frame is uploaded once per capture
+/// as a texture; a mouse move only draws one tiny frame with new uniforms.
+///
+/// Not a CAMetalLayer: its first drawable in a freshly shown overlay window blocked the main thread
+/// for 60-100 ms waiting for the render server, and that first frame was dropped anyway. Plain
+/// contents travel in the caller's transaction with the loupe move, so frame and position land
+/// together and nothing waits for the server.
 @MainActor
 final class LoupeGlassRenderer {
     /// Matches `GlassUniforms` in LoupeGlass.metal.
@@ -15,11 +21,15 @@ final class LoupeGlassRenderer {
         var glass: Float
     }
 
-    let layer = CAMetalLayer()
+    let layer = CALayer()
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private var texture: MTLTexture?
+    /// The render target; read back into a fresh CGImage after each frame.
+    private var target: MTLTexture?
+    /// The space the frame was uploaded in; the rim images carry it too.
+    private var colorSpace: CGColorSpace?
     private let side: CGFloat
 
     init?(side: CGFloat, library: MTLLibrary? = nil) {
@@ -36,21 +46,18 @@ final class LoupeGlassRenderer {
         self.queue = queue
         self.pipeline = pipeline
         self.side = side
-
-        layer.device = device
-        layer.pixelFormat = .bgra8Unorm
-        layer.framebufferOnly = true
-        layer.isOpaque = false
-        layer.maximumDrawableCount = 3
-        // The new frame must land in the same Core Animation transaction as the frame move.
-        layer.presentsWithTransaction = true
     }
 
-    /// Uploads the frame as raw pixels in its own colour space and tags the layer with that space,
+    /// Uploads the frame as raw pixels in its own colour space; the rim images carry that space,
     /// so Core Animation converts the rim exactly like it converts the CGImage layers around it.
     func setImage(_ image: CGImage, scale: CGFloat) {
         layer.contentsScale = scale
-        layer.drawableSize = CGSize(width: side * scale, height: side * scale)
+        let pixels = Int((side * scale).rounded())
+        let targetDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pixels,
+                                                                        height: pixels, mipmapped: false)
+        targetDescriptor.usage = .renderTarget
+        targetDescriptor.storageMode = .shared
+        target = device.makeTexture(descriptor: targetDescriptor)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: image.width,
                                                                   height: image.height, mipmapped: false)
         descriptor.usage = .shaderRead
@@ -70,20 +77,25 @@ final class LoupeGlassRenderer {
                                           bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
                                               | CGBitmapInfo.byteOrder32Little.rawValue) else { continue }
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            layer.colorspace = space
+            colorSpace = space
             texture = buffer.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: bytesPerRow)
             return
         }
         texture = nil
     }
 
-    func releaseImage() { texture = nil }
+    func releaseImage() {
+        texture = nil
+        target = nil
+        layer.contents = nil
+    }
 
-    /// Draws the rim for a loupe centred on `cursorPx` (image pixels, top left origin).
+    /// Draws the rim for a loupe centred on `cursorPx` (image pixels, top left origin) and sets it
+    /// as the layer contents. Call inside the transaction that moves the loupe.
     func draw(cursorPx: CGPoint, pxPerViewPoint: CGFloat, zoom: CGFloat, glass: Bool) {
-        guard let texture, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
+        guard let texture, let target, let colorSpace, let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
@@ -96,8 +108,24 @@ final class LoupeGlassRenderer {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         buffer.commit()
-        // With presentsWithTransaction the drawable is presented once the buffer is scheduled.
-        buffer.waitUntilScheduled()
-        drawable.present()
+        // One triangle into a 240 px square: the wait keeps the rim in the same transaction as the
+        // loupe move, the pointer and the guides.
+        buffer.waitUntilCompleted()
+        // Fresh pixels for every frame: an image the render server may still be reading is never
+        // written again.
+        let bytesPerRow = target.width * 4
+        var pixels = Data(count: bytesPerRow * target.height)
+        pixels.withUnsafeMutableBytes { raw in
+            target.getBytes(raw.baseAddress!, bytesPerRow: bytesPerRow,
+                            from: MTLRegionMake2D(0, 0, target.width, target.height), mipmapLevel: 0)
+        }
+        guard let provider = CGDataProvider(data: pixels as CFData),
+              let image = CGImage(width: target.width, height: target.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: bytesPerRow, space: colorSpace,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false,
+                                  intent: .defaultIntent) else { return }
+        layer.contents = image
     }
 }
