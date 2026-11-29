@@ -10,7 +10,8 @@ final class PinWindow: NSPanel {
 
     private let image: CGImage
     private let scale: CGFloat
-    private let closeButton = NSButton()
+    private lazy var closeButton = CornerButton(symbol: "xmark.circle.fill", label: "Close", tooltip: "Close (Esc)",
+                                                corner: .topRight, inset: 6) { [weak self] in self?.close() }
 
     /// Pins `image` (pixels at `scale` per point) at its actual size, shrunk to fit 60% of the
     /// screen, centred on `center` (screen coordinates).
@@ -63,24 +64,7 @@ final class PinWindow: NSPanel {
         view.onResize = { [weak self] factor, anchor in self?.resize(by: factor, around: anchor) }
         contentView = view
 
-        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-                .applying(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.5)])))
-        closeButton.imagePosition = .imageOnly
-        closeButton.imageScaling = .scaleProportionallyDown
-        closeButton.isBordered = false
-        closeButton.toolTip = "Close (Esc)"
-        closeButton.target = self
-        closeButton.action = #selector(close)
-        closeButton.isHidden = true
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(closeButton)
-        NSLayoutConstraint.activate([
-            closeButton.widthAnchor.constraint(equalToConstant: 20),
-            closeButton.heightAnchor.constraint(equalToConstant: 20),
-            closeButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
-            closeButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
-        ])
+        closeButton.place(in: view)
     }
 
     override var canBecomeKey: Bool { true }
