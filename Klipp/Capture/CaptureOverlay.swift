@@ -150,7 +150,10 @@ final class CaptureOverlayView: NSView {
         sizeLabel.isHidden = true
         root.addSublayer(sizeLabel)
 
-        if let loupe { root.addSublayer(loupe.host) }
+        if let loupe {
+            loupe.view = self
+            root.addSublayer(loupe.host)
+        }
 
         updateDim()
         CATransaction.commit()
@@ -335,6 +338,7 @@ final class CaptureOverlayView: NSView {
     private func updateLoupe(at p: CGPoint) {
         guard let loupe else { return }
         guard image != nil else { loupe.hide(); return }
-        loupe.move(to: p, in: bounds.size)
+        let undimmed: CGRect? = dimLayer.isHidden ? nil : (selection.isNull ? hoveredWindow : selection) ?? .null
+        loupe.move(to: p, in: bounds.size, undimmed: undimmed)
     }
 }
