@@ -466,7 +466,7 @@ private final class DeletableTable: NSTableView, @MainActor QLPreviewPanelDataSo
 }
 
 /// A menu item's action as a closure; the item keeps it alive through `representedObject`.
-private final class MenuAction: NSObject {
+final class MenuAction: NSObject {
     private let action: () -> Void
     init(_ action: @escaping () -> Void) { self.action = action }
     @objc func run() { action() }

@@ -1,9 +1,11 @@
 import AppKit
 import KlippCore
 
-/// Tools, colours, size, pen style and strength, copy. Pen controls show only for the pen tool.
+/// Two rows. The first: tools, colour, size, history, copy, and a » menu holding whatever a narrow
+/// window cannot fit. The second, always shown so the canvas never moves: the options of the current
+/// tool (or of the selected shape) and a hint about its modifier keys.
 @MainActor
-final class EditorToolbar: NSView {
+final class EditorToolbar: NSView, NSStackViewDelegate {
     var onTool: ((Tool) -> Void)?
     var onColor: ((RGBA) -> Void)?
     var onSize: ((SizeLevel) -> Void)?
@@ -11,49 +13,50 @@ final class EditorToolbar: NSView {
     var onPenStrength: ((Double) -> Void)?
     var onRedactMode: ((RedactMode) -> Void)?
     var onArrowStyle: ((ArrowStyle) -> Void)?
-    /// Shown while the arrow tool is on, like the pen's options.
     private let arrowStyle = NSSegmentedControl()
-    private static let arrowStyles: [(ArrowStyle, String, String)] = [
-        (.classic, "arrow.up.right", "Classic arrow"), (.ink, "scribble", "Ink: drawn by hand"),
-        (.open, "chevron.right", "Open head")]
+    private static let arrowStyles: [(ArrowStyle, String)] = [(.classic, "Classic"), (.ink, "Ink: drawn by hand"), (.open, "Open head")]
     private let redact = NSSegmentedControl(labels: ["Pixelate", "Solid"], trackingMode: .selectOne, target: nil, action: nil)
     var onCopy: (() -> Void)?
     var onCopyText: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
-    var onClear: (() -> Void)?
-    var onZoom: ((ZoomAction) -> Void)?
-
-    enum ZoomAction { case zoomIn, zoomOut, fit, actual }
 
     private let undoButton = EditorToolbar.iconButton("arrow.uturn.backward", "Undo (Cmd+Z)")
     private let redoButton = EditorToolbar.iconButton("arrow.uturn.forward", "Redo (Shift+Cmd+Z)")
-    private let zoomLabel = NSButton(title: "100%", target: nil, action: nil)
+    private let copyTextButton = EditorToolbar.iconButton("text.viewfinder", "Copy Text (Shift+Cmd+C)")
+    private let overflowButton = EditorToolbar.iconButton("chevron.right.2", "More")
+    private let row = NSStackView()
 
     private let tools = NSSegmentedControl()
     private let sizes = NSSegmentedControl(labels: ["S", "M", "L"], trackingMode: .selectOne, target: nil, action: nil)
-    private let penStyle = NSPopUpButton()
+    private let penStyle = NSSegmentedControl(labels: ["Smooth", "Ink", "Even"], trackingMode: .selectOne, target: nil, action: nil)
     private let strength = NSSlider(value: EditorToolbar.savedPenStrength, minValue: 0, maxValue: 1, target: nil, action: nil)
-    private var swatches: [NSButton] = []
-    private var customSwatch = NSButton()
-    private let moreColors = NSButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More colours")!,
-                                      target: nil, action: nil)
+    /// The current colour; a click opens the palette.
+    private var colorButton = NSButton()
+    private var currentColor = RGBA.palette[0]
     private static let customTag = 100
+    private static let gridTag = 1000
     private static let customColorKey = "customColor"
     private var customColor: RGBA? = UserDefaults.standard.string(forKey: EditorToolbar.customColorKey).flatMap(RGBA.init(hex:))
     private var popover: NSPopover?
     private let penGroup = NSStackView()
+    private let hint = NSTextField(labelWithString: "")
+    private var tool: Tool = .arrow
+    private var selection: Annotation?
 
-    private static let toolList: [(Tool, String, String)] = [
-        (.select, "cursorarrow", "Select, drag to select several (V)"),
-        (.arrow, "arrow.up.right", "Arrow (A)"), (.pen, "pencil.tip", "Pen (P)"),
-        (.marker, "highlighter", "Marker: translucent highlight, Shift for a straight one (H)"),
-        (.rectangle, "rectangle", "Rectangle (R)"), (.text, "textformat", "Text (T)"),
-        (.counter, "1.circle", "Numbered step: click to place 1, 2, 3 (N)"),
-        (.pixelate, "checkerboard.rectangle", "Hide: pixelate or solid fill (B)"),
-        (.spotlight, "flashlight.on.fill", "Spotlight: dim everything outside the area (S)"),
-        (.eyedropper, "eyedropper", "Pick a colour from the screenshot and copy its HEX (I)"),
-        (.crop, "crop", "Crop, click to remove the crop (C)"),
+    /// Tool, symbol, name with its key (tooltip and VoiceOver), and the row-2 hint.
+    private static let toolList: [(Tool, String, String, String)] = [
+        (.select, "cursorarrow", "Select (V)", "Drag to select several · Shift-click adds · Alt-drag copies · Arrow keys move, Shift by 10"),
+        (.arrow, "arrow.up.right", "Arrow (A)", "Shift: 15° steps"),
+        (.pen, "scribble.variable", "Pen (P)", "Hold still to straighten · Shift: 15° steps"),
+        (.marker, "highlighter", "Marker (H)", "Translucent highlight · Hold still to straighten · Shift: 15° steps"),
+        (.rectangle, "rectangle", "Rectangle (R)", "Shift: square · Alt: from the centre"),
+        (.text, "textformat", "Text (T)", "Return finishes · Shift-Return: new line · Double-click edits"),
+        (.counter, "1.circle", "Numbered Step (N)", "Click to place 1, 2, 3"),
+        (.pixelate, "checkerboard.rectangle", "Hide (B)", "Shift: square · Alt: from the centre"),
+        (.spotlight, "flashlight.on.fill", "Spotlight (S)", "Dims everything outside the area · Shift: square"),
+        (.eyedropper, "eyedropper", "Eyedropper (I)", "Click to pick a colour; its HEX goes to the clipboard"),
+        (.crop, "crop", "Crop (C)", "Return applies · Esc cancels · Click outside to remove the crop"),
     ]
 
     override init(frame: CGRect) {
@@ -63,7 +66,8 @@ final class EditorToolbar: NSView {
         // One size and weight for every glyph, so no tool looks heavier than the others.
         let glyph = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         for (i, t) in Self.toolList.enumerated() {
-            tools.setImage(NSImage(systemSymbolName: t.1, accessibilityDescription: t.2)?.withSymbolConfiguration(glyph), forSegment: i)
+            let name = String(t.2.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
+            tools.setImage(NSImage(systemSymbolName: t.1, accessibilityDescription: name)?.withSymbolConfiguration(glyph), forSegment: i)
             tools.setToolTip(t.2, forSegment: i)
             tools.setWidth(34, forSegment: i)
         }
@@ -71,30 +75,17 @@ final class EditorToolbar: NSView {
         tools.target = self
         tools.action = #selector(toolChanged)
 
-        for (i, c) in RGBA.palette.enumerated() {
-            swatches.append(Self.swatch(c, tag: i, target: self, action: #selector(colorClicked(_:))))
-        }
-        // The eighth swatch holds the last colour picked with the eyedropper or chosen under "more".
-        customSwatch = Self.swatch(customColor ?? .init(1, 1, 1), tag: Self.customTag, target: self, action: #selector(colorClicked(_:)))
-        customSwatch.isHidden = customColor == nil
-        customSwatch.toolTip = customColor?.hex
-        swatches.append(customSwatch)
-        moreColors.target = self
-        moreColors.action = #selector(moreColorsClicked(_:))
-        moreColors.isBordered = false
-        moreColors.toolTip = "More colours"
-        moreColors.image = moreColors.image?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-        moreColors.contentTintColor = .secondaryLabelColor
-        moreColors.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        moreColors.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        colorButton = Self.swatch(currentColor, tag: 0, target: self, action: #selector(colorButtonClicked(_:)))
+        colorButton.toolTip = "Colour"
+        Self.setSelected(colorButton, true)
 
         sizes.selectedSegment = 1
         sizes.target = self
         sizes.action = #selector(sizeChanged)
         sizes.toolTip = "Line width and text size"
 
-        penStyle.addItems(withTitles: ["Smooth", "Ink", "Even"])
-        penStyle.selectItem(at: PenStyle.allCases.firstIndex(of: Self.savedPenStyle) ?? 0)
+        penStyle.selectedSegment = PenStyle.allCases.firstIndex(of: Self.savedPenStyle) ?? 0
+        penStyle.toolTip = "Pen style for new strokes"
         penStyle.target = self
         penStyle.action = #selector(penStyleChanged)
         strength.target = self
@@ -108,11 +99,10 @@ final class EditorToolbar: NSView {
         penGroup.isHidden = true
         arrowStyle.segmentCount = Self.arrowStyles.count
         arrowStyle.trackingMode = .selectOne
-        let glyphSmall = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         for (i, a) in Self.arrowStyles.enumerated() {
-            arrowStyle.setImage(NSImage(systemSymbolName: a.1, accessibilityDescription: a.2)?.withSymbolConfiguration(glyphSmall), forSegment: i)
-            arrowStyle.setToolTip(a.2, forSegment: i)
-            arrowStyle.setWidth(32, forSegment: i)
+            arrowStyle.setImage(Self.arrowPreview(a.0, name: a.1), forSegment: i)
+            arrowStyle.setToolTip(a.1, forSegment: i)
+            arrowStyle.setWidth(36, forSegment: i)
         }
         arrowStyle.selectedSegment = Self.arrowStyles.firstIndex { $0.0 == Self.savedArrowStyle } ?? 0
         arrowStyle.target = self
@@ -122,67 +112,138 @@ final class EditorToolbar: NSView {
         redact.action = #selector(redactChanged)
         redact.isHidden = true
 
-        let copyText = Self.iconButton("text.viewfinder", "Copy the text in the screenshot (Shift+Cmd+C)")
-        copyText.target = self; copyText.action = #selector(copyTextClicked)
+        copyTextButton.target = self; copyTextButton.action = #selector(copyTextClicked)
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
         // The main action: the only accent-coloured control in the bar.
         copy.bezelColor = .controlAccentColor
         copy.toolTip = "Copy the image with annotations (Cmd+C)"
         undoButton.target = self; undoButton.action = #selector(undoClicked)
         redoButton.target = self; redoButton.action = #selector(redoClicked)
-        let clear = Self.iconButton("trash", "Remove all annotations")
-        clear.target = self; clear.action = #selector(clearClicked)
-
-        let zoomOut = Self.iconButton("minus.magnifyingglass", "Zoom out (Cmd+-)")
-        zoomOut.target = self; zoomOut.action = #selector(zoomOutClicked)
-        let zoomIn = Self.iconButton("plus.magnifyingglass", "Zoom in (Cmd+=)")
-        zoomIn.target = self; zoomIn.action = #selector(zoomInClicked)
-        Self.styleTextButton(zoomLabel)
-        zoomLabel.toolTip = "Actual size (Cmd+0)"
-        zoomLabel.target = self; zoomLabel.action = #selector(actualClicked)
-        zoomLabel.widthAnchor.constraint(equalToConstant: 52).isActive = true
-        let fit = NSButton(title: "Fit", target: self, action: #selector(fitClicked))
-        Self.styleTextButton(fit)
-        fit.toolTip = "Zoom to fit (Cmd+9)"
+        overflowButton.target = self; overflowButton.action = #selector(overflowClicked(_:))
+        overflowButton.isHidden = true
         setHistory(canUndo: false, canRedo: false)
 
-        let colors = NSStackView(views: swatches + [moreColors])
-        colors.spacing = 8
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        // Tool options come last on the left, so showing or hiding them moves nothing else.
         let sizesDivider = Self.divider(), historyDivider = Self.divider()
-        // Buttons sit directly in the row, so a narrow window hides them one at a time, keeping
-        // whatever still fits.
-        let row = NSStackView(views: [tools, Self.divider(), colors, sizesDivider, sizes, historyDivider,
-                                      undoButton, redoButton, clear, penGroup, redact, arrowStyle, spacer,
-                                      zoomOut, zoomLabel, zoomIn, fit, copyText, copy])
+        // Buttons sit directly in the row, so a narrow window detaches them one at a time, keeping
+        // whatever still fits; the detached ones are listed under ».
+        row.setViews([tools, Self.divider(), colorButton, sizesDivider, sizes, historyDivider,
+                      undoButton, redoButton, spacer, copyTextButton, copy, overflowButton], in: .leading)
         row.spacing = 12
-        for v in [undoButton, redoButton, zoomOut, zoomLabel, zoomIn] { row.setCustomSpacing(4, after: v) }
-        row.setCustomSpacing(8, after: copyText)
-        // What goes first: buttons with keyboard shortcuts (zoom, copy text, clear, redo, undo),
-        // then the tool's options and the sizes; tools, colours and Copy always stay.
+        for v in [undoButton, redoButton] { row.setCustomSpacing(4, after: v) }
+        row.setCustomSpacing(8, after: copyTextButton)
+        row.setCustomSpacing(4, after: copy)
+        // What goes first: copy text, redo, undo, then the sizes; tools, colour, Copy and » always stay.
         row.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        for (views, priority) in [([fit], 400), ([zoomIn], 405), ([zoomLabel], 410), ([zoomOut], 415), ([copyText], 450),
-                                  ([clear], 470), ([redoButton], 480), ([historyDivider, undoButton], 490),
-                                  ([penGroup, redact, arrowStyle], 520), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
+        for (views, priority) in [([copyTextButton], 450), ([redoButton], 480),
+                                  ([historyDivider, undoButton], 490), ([sizesDivider, sizes], 600)] as [([NSView], Float)] {
             views.forEach { row.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: priority), for: $0) }
         }
-        row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        row.delegate = self
+        row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 4, right: 12)
+
+        // At most one option group shows; the row keeps its height when none does, and the hint
+        // fills the rest, truncated first when the window is narrow.
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.lineBreakMode = .byTruncatingTail
+        hint.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        hint.setContentHuggingPriority(.init(1), for: .horizontal)
+        let options = NSStackView(views: [penGroup, redact, arrowStyle, hint])
+        options.spacing = 12
+        options.edgeInsets = NSEdgeInsets(top: 2, left: 12, bottom: 6, right: 12)
+        options.heightAnchor.constraint(equalToConstant: 34).isActive = true
+
+        let rows = NSStackView(views: [row, options])
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 0
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rows)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rows.leadingAnchor.constraint(equalTo: leadingAnchor), rows.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rows.topAnchor.constraint(equalTo: topAnchor), rows.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor),
+            options.widthAnchor.constraint(equalTo: rows.widthAnchor),
         ])
-        highlightSwatch(0)
-        showOptions(for: Self.toolList[tools.selectedSegment].0)
+        tool = Self.toolList[tools.selectedSegment].0
+        showOptions()
+    }
+
+    /// The arrow style drawn by the canvas's own renderer, so the segment shows what you get.
+    private static func arrowPreview(_ style: ArrowStyle, name: String) -> NSImage {
+        let image = NSImage(size: CGSize(width: 22, height: 16), flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            var a = Annotation(kind: .arrow(from: CGPoint(x: 3, y: 3), to: CGPoint(x: rect.maxX - 3, y: rect.maxY - 3)),
+                               color: RGBA(0, 0, 0), size: .small)
+            a.arrowStyle = style
+            AnnotationRenderer(scale: 0.6).draw(a, original: blankImage, in: ctx)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = name
+        return image
+    }
+
+    private static let blankImage = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!.makeImage()!
+
+    // The delegate calls come in the middle of the row's layout; » changes the row, so it waits.
+    func stackView(_ stackView: NSStackView, willDetach views: [NSView]) {
+        DispatchQueue.main.async { [weak self] in self?.updateOverflow() }
+    }
+
+    func stackView(_ stackView: NSStackView, didReattach views: [NSView]) {
+        DispatchQueue.main.async { [weak self] in self?.updateOverflow() }
+    }
+
+    private func updateOverflow() {
+        overflowButton.isHidden = !row.detachedViews.contains { $0 is NSButton || $0 is NSSegmentedControl }
+    }
+
+    /// Lists what the row detached, in row order, with the same shortcuts as the buttons.
+    @objc private func overflowClicked(_ sender: NSButton) {
+        let detached = row.detachedViews
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command,
+                 on: Bool = false, enabled: Bool = true, _ action: @escaping () -> Void) {
+            let box = MenuAction(action)
+            let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.target = box
+            item.representedObject = box
+            item.state = on ? .on : .off
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        if detached.contains(sizes) {
+            menu.addItem(.sectionHeader(title: "Size"))
+            for (i, level) in ["Small", "Medium", "Large"].enumerated() {
+                add(level, on: sizes.selectedSegment == i) { [weak self] in
+                    self?.sizes.selectedSegment = i
+                    self?.sizeChanged()
+                }
+            }
+            menu.addItem(.separator())
+        }
+        if detached.contains(undoButton) { add("Undo", "z", enabled: undoButton.isEnabled) { [weak self] in self?.onUndo?() } }
+        if detached.contains(redoButton) {
+            add("Redo", "z", [.command, .shift], enabled: redoButton.isEnabled) { [weak self] in self?.onRedo?() }
+        }
+        if detached.contains(copyTextButton) {
+            add("Copy Text", "c", [.command, .shift]) { [weak self] in self?.onCopyText?() }
+        }
+        if menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
+        menu.popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
 
     required init?(coder: NSCoder) { nil }
 
     /// Borderless and grey like the tool glyphs; the bezel shows only under the pointer.
-    private static func iconButton(_ symbol: String, _ tip: String) -> NSButton {
+    static func iconButton(_ symbol: String, _ tip: String) -> NSButton {
         let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip)!, target: nil, action: nil)
         b.bezelStyle = .texturedRounded
         b.isBordered = false
@@ -194,7 +255,7 @@ final class EditorToolbar: NSView {
         return b
     }
 
-    private static func styleTextButton(_ b: NSButton) {
+    static func styleTextButton(_ b: NSButton) {
         b.bezelStyle = .texturedRounded
         b.isBordered = false
         b.showsBorderOnlyWhileMouseInside = true
@@ -216,17 +277,25 @@ final class EditorToolbar: NSView {
         redoButton.isEnabled = canRedo
     }
 
-    func setZoom(_ magnification: CGFloat) { zoomLabel.title = "\(Int((magnification * 100).rounded()))%" }
-
     func selectTool(_ t: Tool) {
         tools.selectedSegment = Self.toolList.firstIndex { $0.0 == t } ?? 0
-        showOptions(for: t)
+        tool = t
+        showOptions()
     }
 
-    private func showOptions(for t: Tool) {
-        penGroup.isHidden = t != .pen
-        redact.isHidden = t != .pixelate
-        arrowStyle.isHidden = t != .arrow
+    /// The selected shape, or nil; with the select tool its options show in row 2.
+    func show(selection a: Annotation?) {
+        selection = a
+        showOptions()
+    }
+
+    private func showOptions() {
+        let shown = tool == .select ? selection : nil
+        let isArrow: Bool = if case .arrow? = shown?.kind { true } else { false }
+        penGroup.isHidden = tool != .pen
+        redact.isHidden = !(tool == .pixelate || shown?.redactMode != nil)
+        arrowStyle.isHidden = !(tool == .arrow || isArrow)
+        hint.stringValue = Self.toolList.first { $0.0 == tool }?.3 ?? ""
     }
 
     /// The arrow style new arrows get, kept between launches.
@@ -271,16 +340,18 @@ final class EditorToolbar: NSView {
 
     /// Reflects the selected shape's style.
     func show(color: RGBA, size: SizeLevel) {
-        if let i = RGBA.palette.firstIndex(of: color) { highlightSwatch(i) } else { setCustom(color) }
+        if RGBA.palette.contains(color) { setCurrent(color) } else { setCustom(color) }
         sizes.selectedSegment = SizeLevel.allCases.firstIndex(of: size) ?? 1
     }
 
-    /// The selected swatch gets a ring with a gap, so its own colour stays fully visible (an accent
-    /// border hid the colour and vanished on the blue swatch).
-    private func highlightSwatch(_ tag: Int) {
-        for b in swatches { Self.setSelected(b, b.tag == tag) }
+    private func setCurrent(_ c: RGBA) {
+        currentColor = c
+        colorButton.layer?.sublayers?.first?.backgroundColor = c.cgColor
+        colorButton.toolTip = "Colour \(c.hex)"
     }
 
+    /// A selected swatch gets a ring with a gap, so its own colour stays fully visible (an accent
+    /// border hid the colour and vanished on the blue swatch).
     private static func setSelected(_ b: NSButton, _ selected: Bool) {
         guard let ring = b.layer, let fill = ring.sublayers?.first else { return }
         CATransaction.begin()
@@ -313,32 +384,44 @@ final class EditorToolbar: NSView {
         return b
     }
 
-    /// Puts `c` into the eighth swatch, remembers it and selects it (eyedropper, "more" grid,
-    /// a selected shape with such a colour).
+    /// Remembers `c` as the custom swatch in the palette and makes it current (eyedropper, the
+    /// big grid, a selected shape with such a colour).
     func setCustom(_ c: RGBA) {
         customColor = c
         UserDefaults.standard.set(c.hex, forKey: Self.customColorKey)
-        customSwatch.layer?.sublayers?.first?.backgroundColor = c.cgColor
-        customSwatch.toolTip = c.hex
-        customSwatch.isHidden = false
-        highlightSwatch(Self.customTag)
+        setCurrent(c)
     }
 
-    @objc private func moreColorsClicked(_ sender: NSButton) {
+    /// The presets and the custom colour on top, the big grid under them, the system panel last.
+    @objc private func colorButtonClicked(_ sender: NSButton) {
+        func swatch(_ c: RGBA, _ tag: Int) -> NSButton {
+            let b = Self.swatch(c, tag: tag, target: self, action: #selector(paletteClicked(_:)))
+            b.toolTip = c.hex
+            return b
+        }
+        var presets = RGBA.palette.enumerated().map { swatch($1, $0) }
+        if let customColor { presets.append(swatch(customColor, Self.customTag)) }
+        if let current = presets.first(where: { color(forTag: $0.tag) == currentColor }) { Self.setSelected(current, true) }
+        let top = NSStackView(views: presets)
+        top.spacing = 10
         let grid = NSGridView()
         grid.rowSpacing = 10
         grid.columnSpacing = 10
         let all = RGBA.extendedPalette
         for row in stride(from: 0, to: all.count, by: 8) {
             grid.addRow(with: all[row..<min(row + 8, all.count)].enumerated().map { i, c in
-                Self.swatch(c, tag: 1000 + row + i, target: self, action: #selector(gridColorClicked(_:)))
+                swatch(c, Self.gridTag + row + i)
             })
         }
         let other = NSButton(title: "Other Colour…", target: self, action: #selector(otherColorClicked))
         other.bezelStyle = .inline
-        let stack = NSStackView(views: [grid, other])
+        let line = NSBox()
+        line.boxType = .separator
+        let stack = NSStackView(views: [top, line, grid, other])
         stack.orientation = .vertical
+        stack.alignment = .leading
         stack.spacing = 14
+        line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         // The popover takes its size from the view; the padding is set by constraints so it counts.
         let container = NSView()
@@ -359,10 +442,18 @@ final class EditorToolbar: NSView {
         popover = pop
     }
 
-    @objc private func gridColorClicked(_ sender: NSButton) {
-        let c = RGBA.extendedPalette[sender.tag - 1000]
+    private func color(forTag tag: Int) -> RGBA? {
+        switch tag {
+        case Self.customTag: customColor
+        case Self.gridTag...: RGBA.extendedPalette[tag - Self.gridTag]
+        default: RGBA.palette[tag]
+        }
+    }
+
+    @objc private func paletteClicked(_ sender: NSButton) {
+        guard let c = color(forTag: sender.tag) else { return }
         popover?.close()
-        setCustom(c)
+        if sender.tag >= Self.gridTag { setCustom(c) } else { setCurrent(c) }
         onColor?(c)
     }
 
@@ -372,7 +463,7 @@ final class EditorToolbar: NSView {
         panel.setTarget(self)
         panel.setAction(#selector(colorPanelChanged(_:)))
         panel.isContinuous = false
-        if let c = customColor { panel.color = NSColor(cgColor: c.cgColor) ?? .white }
+        panel.color = NSColor(cgColor: currentColor.cgColor) ?? .white
         panel.orderFront(nil)
     }
 
@@ -384,19 +475,14 @@ final class EditorToolbar: NSView {
     }
 
     @objc private func toolChanged() {
-        let t = Self.toolList[tools.selectedSegment].0
-        showOptions(for: t)
-        onTool?(t)
-    }
-
-    @objc private func colorClicked(_ sender: NSButton) {
-        highlightSwatch(sender.tag)
-        if sender.tag == Self.customTag { if let c = customColor { onColor?(c) } } else { onColor?(RGBA.palette[sender.tag]) }
+        tool = Self.toolList[tools.selectedSegment].0
+        showOptions()
+        onTool?(tool)
     }
 
     @objc private func sizeChanged() { onSize?(SizeLevel.allCases[sizes.selectedSegment]) }
     @objc private func penStyleChanged() {
-        let style = PenStyle.allCases[penStyle.indexOfSelectedItem]
+        let style = PenStyle.allCases[penStyle.selectedSegment]
         Self.savedPenStyle = style
         onPenStyle?(style)
     }
@@ -413,9 +499,4 @@ final class EditorToolbar: NSView {
     }
     @objc private func undoClicked() { onUndo?() }
     @objc private func redoClicked() { onRedo?() }
-    @objc private func clearClicked() { onClear?() }
-    @objc private func zoomInClicked() { onZoom?(.zoomIn) }
-    @objc private func zoomOutClicked() { onZoom?(.zoomOut) }
-    @objc private func fitClicked() { onZoom?(.fit) }
-    @objc private func actualClicked() { onZoom?(.actual) }
 }

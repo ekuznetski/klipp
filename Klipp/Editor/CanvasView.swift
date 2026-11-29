@@ -662,17 +662,6 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         changed()
     }
 
-    /// Removes every annotation (one undo step).
-    func clearAll() {
-        commitText()
-        guard !model.shapes.isEmpty else { return }
-        model.clearAll()
-        model.setCrop(nil)
-        needsDisplay = true
-        selectionChanged()
-        changed()
-    }
-
     @objc override func selectAll(_ sender: Any?) {
         setSelection(Set(model.shapes.map(\.id)))
     }

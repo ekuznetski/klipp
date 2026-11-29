@@ -16,6 +16,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private var canvas: CanvasView?
     private var scrollView: NSScrollView?
     private var toolbar: EditorToolbar?
+    private var zoomPill: ZoomPill?
     private var history: HistorySidebar?
     /// Notification observers of the open window; removed on close.
     private var observers: [NSObjectProtocol] = []
@@ -210,7 +211,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let scroll = ZoomingScrollView()
         scroll.onZoom = { [weak canvas, weak self] in
             canvas?.zoomChanged()
-            if let m = self?.scrollView?.magnification { self?.toolbar?.setZoom(m) }
+            if let m = self?.scrollView?.magnification { self?.zoomPill?.setZoom(m) }
         }
         // No scroll bars: a zoomed-in image moves with the trackpad or wheel. Scroll bars that come
         // and go also change the visible size, which made the canvas relayout back and forth.
@@ -236,7 +237,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                                             queue: .main) { [weak canvas, weak scroll] _ in
             MainActor.assumeIsolated {
                 canvas?.zoomChanged()
-                if let scroll { EditorWindowController.shared.toolbar?.setZoom(scroll.magnification) }
+                if let scroll { EditorWindowController.shared.zoomPill?.setZoom(scroll.magnification) }
             }
         })
 
@@ -285,8 +286,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onCopyText = { [weak self] in self?.copyText(nil) }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
         toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
-        toolbar.onClear = { [weak canvas] in canvas?.clearAll() }
-        toolbar.onZoom = { [weak self] action in
+        let zoomPill = ZoomPill()
+        zoomPill.onZoom = { [weak self] action in
             switch action {
             case .zoomIn: self?.zoomIn(nil)
             case .zoomOut: self?.zoomOut(nil)
@@ -304,6 +305,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             self?.scheduleSave()
         }
         canvas.onSelectionChange = { [weak toolbar] a in
+            toolbar?.show(selection: a)
             guard let a else { return }
             toolbar?.show(color: a.color, size: a.size)
             if case .arrow = a.kind { toolbar?.show(arrowStyle: a.arrowStyle ?? .classic) }
@@ -321,6 +323,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         right.orientation = .vertical
         right.spacing = 0
         right.setHuggingPriority(.defaultLow, for: .horizontal)
+        zoomPill.translatesAutoresizingMaskIntoConstraints = false
+        right.addSubview(zoomPill)
+        NSLayoutConstraint.activate([
+            zoomPill.trailingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: -12),
+            zoomPill.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -12),
+        ])
         let edge = Self.separator()
         let split = NSStackView(views: [history, edge, right])
         split.orientation = .horizontal
@@ -342,6 +350,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         self.canvas = canvas
         scrollView = scroll
         self.toolbar = toolbar
+        self.zoomPill = zoomPill
         self.history = history
     }
 
@@ -381,7 +390,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             }
             zoomSettled()
         }
-        toolbar?.setZoom(min(available.width / area.width, available.height / area.height))
+        zoomPill?.setZoom(min(available.width / area.width, available.height / area.height))
     }
 
     /// The image never shrinks to a dot: at the smallest zoom it is half its fitted size, or at
@@ -402,7 +411,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         guard let scrollView else { return }
         let clamped = min(max(m, scrollView.minMagnification), scrollView.maxMagnification)
         let visible = scrollView.contentView.bounds
-        toolbar?.setZoom(clamped)
+        zoomPill?.setZoom(clamped)
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.2
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -413,7 +422,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// After a zoom: the canvas covers the new visible area and redraws its handles at the new size.
     private func zoomSettled() {
         canvas?.zoomChanged()
-        if let m = scrollView?.magnification { toolbar?.setZoom(m) }
+        if let m = scrollView?.magnification { zoomPill?.setZoom(m) }
     }
 
     @objc func zoomIn(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 1.25) }
@@ -727,6 +736,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         canvas = nil
         scrollView = nil
         toolbar = nil
+        zoomPill = nil
         history = nil
         record = nil
         NSApp.setActivationPolicy(.accessory)
