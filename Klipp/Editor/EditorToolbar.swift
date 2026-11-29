@@ -48,14 +48,14 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
 
     /// Tool, symbol, name with its key (tooltip and VoiceOver), and the row-2 hint.
     private static let toolList: [(Tool, String, String, String)] = [
-        (.select, "cursorarrow", "Select (V)", "Drag to select several · Shift-click adds · Alt-drag copies · Arrow keys move, Shift by 10"),
+        (.select, "cursorarrow", "Select (V)", "Drag to select several · Shift-click adds · Option-drag copies · Arrow keys move, Shift by 10"),
         (.arrow, "arrow.up.right", "Arrow (A)", "Shift: 15° steps · Drag the middle handle to bend"),
         (.pen, "scribble.variable", "Pen (P)", "Hold still to straighten · Shift: 15° steps"),
         (.marker, "highlighter", "Marker (H)", "Translucent highlight · Hold still to straighten · Shift: 15° steps"),
-        (.rectangle, "rectangle", "Rectangle (R)", "Shift: square · Alt: from the centre"),
+        (.rectangle, "rectangle", "Rectangle (R)", "Shift: square · Option: from the centre"),
         (.text, "textformat", "Text (T)", "Return finishes · Shift-Return: new line · Double-click edits"),
         (.counter, "1.circle", "Numbered Step (N)", "Click to place 1, 2, 3"),
-        (.pixelate, "checkerboard.rectangle", "Hide (B)", "Shift: square · Alt: from the centre"),
+        (.pixelate, "checkerboard.rectangle", "Hide (B)", "Shift: square · Option: from the centre"),
         (.spotlight, "flashlight.on.fill", "Spotlight (S)", "Dims everything outside the area · Shift: square"),
         (.eyedropper, "eyedropper", "Eyedropper (I)", "Click to pick a colour; its HEX goes to the clipboard"),
         (.crop, "crop", "Crop (C)", "Return applies · Esc cancels · Click outside to remove the crop"),
