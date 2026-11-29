@@ -99,6 +99,9 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     /// quadratic control point's offset; the curve's middle sits at half of it). nil is straight,
     /// or the ink style's own slight bow. Relative, so moving an end keeps the shape of the bend.
     public var bend: Double?
+    /// Turn in radians, clockwise on screen, of a rectangle-like shape (about its centre) or a text
+    /// (about its origin); nil is upright. Arrows, strokes and markers store turned points instead.
+    public var rotation: Double?
 
     public init(id: UUID = UUID(), kind: Kind, color: RGBA, size: SizeLevel) {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)
@@ -139,6 +142,36 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         case .spotlight(let r): copy.kind = .spotlight(r.offsetBy(dx: d.dx, dy: d.dy))
         }
         copy.tail = tail.map(m)
+        return copy
+    }
+
+    /// The shape turned by `angle` radians (clockwise on screen) about `c`. Points are turned;
+    /// rectangle-like shapes and texts keep their own geometry and add to `rotation`.
+    public func rotated(by angle: Double, about c: CGPoint) -> Annotation {
+        var copy = self
+        let t = CGAffineTransform(translationX: c.x, y: c.y).rotated(by: angle).translatedBy(x: -c.x, y: -c.y)
+        func r(_ p: CGPoint) -> CGPoint { p.applying(t) }
+        func turned(_ rect: CGRect) -> CGRect {
+            let s = rect.standardized, m = r(CGPoint(x: s.midX, y: s.midY))
+            return s.offsetBy(dx: m.x - s.midX, dy: m.y - s.midY)
+        }
+        func spin() {
+            let total = remainder((rotation ?? 0) + angle, 2 * .pi)
+            copy.rotation = abs(total) < 1e-9 ? nil : total
+        }
+        switch kind {
+        case .arrow(let a, let b): copy.kind = .arrow(from: r(a), to: r(b))
+        case .pen(let pts, let s, let k, let v): copy.kind = .pen(points: pts.map(r), style: s, strength: k, penVersion: v)
+        case .marker(let pts): copy.kind = .marker(points: pts.map(r))
+        case .counter(let p, let n): copy.kind = .counter(center: r(p), number: n)
+        case .rectangle(let x): copy.kind = .rectangle(turned(x)); spin()
+        case .ellipse(let x): copy.kind = .ellipse(turned(x)); spin()
+        case .pixelate(let x): copy.kind = .pixelate(turned(x)); spin()
+        case .solid(let x): copy.kind = .solid(turned(x)); spin()
+        case .spotlight(let x): copy.kind = .spotlight(turned(x)); spin()
+        case .text(let o, let s): copy.kind = .text(origin: r(o), string: s); spin()
+        }
+        copy.tail = tail.map(r)
         return copy
     }
 }

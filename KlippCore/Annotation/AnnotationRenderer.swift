@@ -28,12 +28,16 @@ public struct AnnotationRenderer: Sendable {
 
     /// Dims everything outside the spotlights (one pass for all of them, under the other shapes).
     public func drawSpotlights(_ shapes: [Annotation], in ctx: CGContext) {
-        let holes = shapes.compactMap { a -> CGRect? in if case .spotlight(let r) = a.kind { return r.standardized } else { return nil } }
+        let holes = shapes.compactMap { a -> (CGRect, CGAffineTransform)? in
+            if case .spotlight(let r) = a.kind { return (r.standardized, transform(a)) } else { return nil }
+        }
         guard !holes.isEmpty else { return }
         let path = CGMutablePath()
         path.addRect(CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6))
-        for r in holes { path.addPath(CGPath(roundedRect: r, cornerWidth: min(cornerRadius * 2, r.width / 2, r.height / 2),
-                                             cornerHeight: min(cornerRadius * 2, r.width / 2, r.height / 2), transform: nil)) }
+        for (r, t) in holes {
+            path.addPath(CGPath(roundedRect: r, cornerWidth: min(cornerRadius * 2, r.width / 2, r.height / 2),
+                                cornerHeight: min(cornerRadius * 2, r.width / 2, r.height / 2), transform: nil), transform: t)
+        }
         ctx.saveGState()
         ctx.addPath(path)
         ctx.setFillColor(CGColor(gray: 0, alpha: 0.55))
@@ -162,9 +166,29 @@ public struct AnnotationRenderer: Sendable {
 
     public func markerWidth(_ a: Annotation) -> CGFloat { a.size.lineWidth * 4 * scale }
 
+    // MARK: Rotation
+
+    /// Maps a shape's own upright geometry into the image: a turn about the centre of a
+    /// rectangle-like shape or about a text's origin; identity for anything upright.
+    public func transform(_ a: Annotation) -> CGAffineTransform {
+        guard let angle = a.rotation, angle != 0 else { return .identity }
+        let c: CGPoint
+        switch a.kind {
+        case .rectangle(let r), .ellipse(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
+            c = CGPoint(x: r.standardized.midX, y: r.standardized.midY)
+        case .text(let o, _): c = o
+        case .arrow, .pen, .marker, .counter: return .identity
+        }
+        return CGAffineTransform(translationX: c.x, y: c.y).rotated(by: angle).translatedBy(x: -c.x, y: -c.y)
+    }
+
+    /// The tail's tip in the text's own upright frame.
+    private func localTail(_ a: Annotation) -> CGPoint? { a.tail?.applying(transform(a).inverted()) }
+
     public func draw(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool = true) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        ctx.concatenate(transform(a))
         let w = lineWidth(a)
         switch a.kind {
         case .arrow:
@@ -211,10 +235,14 @@ public struct AnnotationRenderer: Sendable {
             ctx.setLineWidth(w)
             ctx.strokeEllipse(in: r.standardized)
         case .text:
-            guard let layout = drawTextBackground(a, in: ctx) else { return }
+            guard let layout = fillTextBackground(a, in: ctx) else { return }
             drawLines(layout, color: textInk(a).cgColor, in: ctx)
         case .pixelate(let r):
-            drawPixelated(original, rect: r.standardized.integral, in: ctx)
+            if a.rotation ?? 0 == 0 {
+                drawPixelated(original, rect: r.standardized.integral, in: ctx)
+            } else {
+                drawPixelated(original, rect: r.standardized, turn: transform(a), in: ctx)
+            }
         case .solid(let r):
             ctx.setFillColor(a.color.cgColor)
             ctx.fill(r.standardized)
@@ -251,6 +279,14 @@ public struct AnnotationRenderer: Sendable {
     /// under its text field so typing looks the same as the finished text.
     @discardableResult
     public func drawTextBackground(_ a: Annotation, in ctx: CGContext) -> TextLayout? {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.concatenate(transform(a))
+        return fillTextBackground(a, in: ctx)
+    }
+
+    /// The background in the text's own upright frame (the context is already turned).
+    private func fillTextBackground(_ a: Annotation, in ctx: CGContext) -> TextLayout? {
         guard case .text(let origin, let string) = a.kind else { return nil }
         let layout = textLayout(string, origin: origin, fontSize: fontSize(a))
         let box = textBackground(layout)
@@ -259,7 +295,7 @@ public struct AnnotationRenderer: Sendable {
         ctx.addPath(CGPath(roundedRect: box, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
         ctx.fillPath()
         // Filled on its own: in one path the overlap with the background would cancel out.
-        if let tip = a.tail, let tail = tailPath(box: box, tip: tip, base: tailBasePoint(a)) {
+        if let tip = localTail(a), let tail = tailPath(box: box, tip: tip, base: localTailBase(a)) {
             ctx.addPath(tail)
             ctx.fillPath()
         }
@@ -272,7 +308,8 @@ public struct AnnotationRenderer: Sendable {
 
     func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPaddingX, dy: -textPaddingY) }
 
-    /// The rounded background of a text annotation (without its tail), or nil for other shapes.
+    /// The rounded background of a text annotation (without its tail) in its own upright frame
+    /// (see `transform`), or nil for other shapes.
     public func textBackgroundRect(_ a: Annotation) -> CGRect? {
         guard case .text(let origin, let string) = a.kind else { return nil }
         return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
@@ -320,8 +357,10 @@ public struct AnnotationRenderer: Sendable {
         return path
     }
 
-    /// The point a text's tail leaves from, in pixels, or nil without a tail.
-    public func tailBasePoint(_ a: Annotation) -> CGPoint? {
+    /// The point a text's tail leaves from, in image pixels, or nil without a tail.
+    public func tailBasePoint(_ a: Annotation) -> CGPoint? { localTailBase(a)?.applying(transform(a)) }
+
+    private func localTailBase(_ a: Annotation) -> CGPoint? {
         guard a.tail != nil, case .text(let origin, _) = a.kind, let box = textBackgroundRect(a) else { return nil }
         guard let rel = a.tailBase else { return CGPoint(x: box.midX, y: box.midY) }
         return CGPoint(x: min(max(origin.x + rel.x, box.minX), box.maxX), y: min(max(origin.y + rel.y, box.minY), box.maxY))
@@ -455,8 +494,14 @@ public struct AnnotationRenderer: Sendable {
         return (line, head)
     }
 
-    /// Area the annotation covers, used for selection outlines and redraw.
+    /// Area the annotation covers in the image, used for redraw, the canvas size and marquee selection.
     public func bounds(_ a: Annotation) -> CGRect {
+        let t = transform(a)
+        return t.isIdentity ? localBounds(a) : localBounds(a).applying(t)
+    }
+
+    /// Area the annotation covers in its own upright frame (see `transform`): the selection outline.
+    public func localBounds(_ a: Annotation) -> CGRect {
         let w = lineWidth(a)
         switch a.kind {
         case .arrow:
@@ -477,7 +522,7 @@ public struct AnnotationRenderer: Sendable {
         case .rectangle(let r), .ellipse(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
         case .text(let origin, let string):
             let box = textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
-            guard let tip = a.tail, !box.contains(tip) else { return box }
+            guard let tip = localTail(a), !box.contains(tip) else { return box }
             return box.union(CGRect(origin: tip, size: .zero)).insetBy(dx: -1, dy: -1)
         case .pixelate(let r), .solid(let r), .spotlight(let r): return r.standardized
         case .counter(let c, _):
@@ -493,8 +538,9 @@ public struct AnnotationRenderer: Sendable {
 
     /// Whether a click at `p` (pixels) picks this annotation. Hollow shapes are picked on their
     /// outline, so a new rectangle can be drawn inside an existing one.
-    public func hitTest(_ a: Annotation, at p: CGPoint) -> Bool {
+    public func hitTest(_ a: Annotation, at point: CGPoint) -> Bool {
         let tolerance = max(6 * scale, lineWidth(a))
+        let p = point.applying(transform(a).inverted())
         switch a.kind {
         case .arrow:
             let shaft = arrowShaft(a)
@@ -513,7 +559,7 @@ public struct AnnotationRenderer: Sendable {
             let n = (pow((p.x - rect.midX) / ra, 2) + pow((p.y - rect.midY) / rb, 2)).squareRoot()
             return abs(n - 1) * min(ra, rb) <= tolerance
         case .text, .pixelate, .solid, .counter:
-            return bounds(a).contains(p)
+            return localBounds(a).contains(p)
         case .marker(let points):
             let t = markerWidth(a) / 2
             if points.count == 1 { return hypot(p.x - points[0].x, p.y - points[0].y) <= t }
@@ -588,6 +634,35 @@ public struct AnnotationRenderer: Sendable {
         ctx.interpolationQuality = .none
         // Exactly over r: each tiny pixel becomes one block (the last row/column may be narrower).
         // y-down context: flip locally so the image is not drawn upside down.
+        ctx.translateBy(x: 0, y: r.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(tiny, in: CGRect(x: r.minX, y: 0, width: r.width, height: r.height))
+        ctx.restoreGState()
+    }
+
+    /// Pixelation of a turned area: `rect` is upright in the context, which is already turned by
+    /// `turn`, so the blocks follow the shape. The original under the turned area is sampled into
+    /// one pixel per block, then drawn back without interpolation.
+    private func drawPixelated(_ original: CGImage, rect r: CGRect, turn: CGAffineTransform, in ctx: CGContext) {
+        guard r.width >= 1, r.height >= 1, r.width.isFinite, r.height.isFinite else { return }
+        let w = max(1, Int((r.width / pixelBlock).rounded(.up))), h = max(1, Int((r.height / pixelBlock).rounded(.up)))
+        guard let small = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        small.interpolationQuality = .medium
+        // From the bitmap (y-up) to the shape's upright frame (y-down), then into the image.
+        small.translateBy(x: 0, y: CGFloat(h))
+        small.scaleBy(x: CGFloat(w) / r.width, y: -CGFloat(h) / r.height)
+        small.translateBy(x: -r.minX, y: -r.minY)
+        small.concatenate(turn.inverted())
+        let H = CGFloat(original.height)
+        small.translateBy(x: 0, y: H)
+        small.scaleBy(x: 1, y: -1)
+        small.draw(original, in: CGRect(x: 0, y: 0, width: CGFloat(original.width), height: H))
+        guard let tiny = small.makeImage() else { return }
+        ctx.saveGState()
+        ctx.interpolationQuality = .none
         ctx.translateBy(x: 0, y: r.maxY)
         ctx.scaleBy(x: 1, y: -1)
         ctx.draw(tiny, in: CGRect(x: r.minX, y: 0, width: r.width, height: r.height))

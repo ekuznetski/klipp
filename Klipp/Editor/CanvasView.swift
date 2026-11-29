@@ -60,6 +60,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         /// `edges`: which sides follow the mouse (minX, minY, maxX, maxY), from the crop at mouse-down.
         case cropResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
         case handle(UUID, Handle, anchor: CGPoint)
+        /// Turning `base` about `center`; `start` is the mouse's angle around it at mouse-down.
+        case rotating(UUID, base: Annotation, center: CGPoint, start: CGFloat)
     }
     private enum Handle { case arrowStart, arrowEnd, arrowBend, corner(Int), tail, tailBase }
 
@@ -306,7 +308,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
         ctx.setLineWidth(lw)
         ctx.setLineDash(phase: 0, lengths: [4 * lw, 3 * lw])
-        ctx.stroke(cachedBounds(a).insetBy(dx: -2 * lw, dy: -2 * lw))
+        // A turned shape gets a turned outline.
+        ctx.saveGState()
+        ctx.concatenate(renderer.transform(a))
+        ctx.stroke(outline(a))
+        ctx.restoreGState()
         ctx.setLineDash(phase: 0, lengths: [])
         for p in (withHandles ? handles(a) : []).map(\.point) {
             let r = CGRect(x: p.x - handleSize / 2, y: p.y - handleSize / 2, width: handleSize, height: handleSize)
@@ -324,18 +330,63 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             guard hypot(to.x - from.x, to.y - from.y) >= 60 * pixelsPerScreenPoint else { return [(.arrowStart, from), (.arrowEnd, to)] }
             return [(.arrowStart, from), (.arrowEnd, to), (.arrowBend, AnnotationRenderer.bendHandle(a))]
         case .rectangle(let r), .ellipse(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
-            let s = r.standardized
-            return [(.corner(0), CGPoint(x: s.minX, y: s.minY)), (.corner(1), CGPoint(x: s.maxX, y: s.minY)),
-                    (.corner(2), CGPoint(x: s.maxX, y: s.maxY)), (.corner(3), CGPoint(x: s.minX, y: s.maxY))]
+            return Self.corners(r.standardized, renderer.transform(a)).enumerated().map { (.corner($0.offset), $0.element) }
         case .text:
             // The tail handle: at the tail's tip, or just below the background to pull one out.
             guard let box = renderer.textBackgroundRect(a) else { return [] }
-            let tip: (handle: Handle, point: CGPoint) = (.tail, a.tail ?? CGPoint(x: box.midX, y: box.maxY + 10 * renderer.scale))
+            let below = CGPoint(x: box.midX, y: box.maxY + 10 * renderer.scale).applying(renderer.transform(a))
+            let tip: (handle: Handle, point: CGPoint) = (.tail, a.tail ?? below)
             // With a tail, a second handle moves where it leaves the background.
             guard let base = renderer.tailBasePoint(a) else { return [tip] }
             return [tip, (.tailBase, base)]
         case .pen, .marker, .counter: return []
         }
+    }
+
+    /// Corners of `r` turned by `t`, clockwise from the top-left: where the corner handles sit.
+    private static func corners(_ r: CGRect, _ t: CGAffineTransform) -> [CGPoint] {
+        [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+            .map { $0.applying(t) }
+    }
+
+    /// The dashed selection outline in the shape's own upright frame (see `AnnotationRenderer.transform`).
+    private func outline(_ a: Annotation) -> CGRect {
+        let lw = pixelsPerScreenPoint
+        let r = a.rotation == nil ? cachedBounds(a) : renderer.localBounds(a)
+        return r.insetBy(dx: -2 * lw, dy: -2 * lw)
+    }
+
+    /// Where a selected shape can be turned from: the zones just outside these points, and the point
+    /// it turns about. Arrows turn from their ends and outline corners, other shapes from their corners (rectangle-like
+    /// shapes from their corner handles, the rest from their outline); a counter does not turn.
+    private func rotationGrips(_ a: Annotation) -> (points: [CGPoint], center: CGPoint)? {
+        switch a.kind {
+        case .counter: return nil
+        case .arrow(let from, let to):
+            // From its ends and from every corner of its outline.
+            return ([from, to] + Self.corners(outline(a), .identity), CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2))
+        case .rectangle(let r), .ellipse(let r), .pixelate(let r), .solid(let r), .spotlight(let r):
+            let s = r.standardized, t = renderer.transform(a)
+            return (Self.corners(s, t), CGPoint(x: s.midX, y: s.midY).applying(t))
+        case .text, .pen, .marker:
+            let o = outline(a), t = renderer.transform(a)
+            return (Self.corners(o, t), CGPoint(x: o.midX, y: o.midY).applying(t))
+        }
+    }
+
+    /// The turning zone under `p` for the single selected shape: a ring just outside a grip, off the
+    /// shape itself, so the grip's own handle and dragging the shape keep working.
+    private func rotationGrip(at p: CGPoint) -> (shape: Annotation, grip: CGPoint, center: CGPoint)? {
+        guard model.selection.count == 1, let a = model.selected, let g = rotationGrips(a) else { return nil }
+        let reach = handleSize + 14 * pixelsPerScreenPoint
+        // Off the shape: an arrow's ends sit on its line, so only the line itself is excluded there.
+        let inside: Bool = if case .arrow = a.kind {
+            renderer.hitTest(a, at: p)
+        } else {
+            outline(a).contains(p.applying(renderer.transform(a).inverted()))
+        }
+        guard !inside, let q = g.points.first(where: { hypot($0.x - p.x, $0.y - p.y) <= reach }) else { return nil }
+        return (a, q, g.center)
     }
 
     /// Marks the area a shape covers (before and after a change) for redraw.
@@ -375,7 +426,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
         if let selected = model.selected,
            let h = handles(selected).first(where: { hypot($0.point.x - p.x, $0.point.y - p.y) <= handleSize }) {
-            drag = .handle(selected.id, h.handle, anchor: Self.anchor(selected, for: h.handle))
+            drag = .handle(selected.id, h.handle, anchor: anchor(selected, for: h.handle))
+            return
+        }
+        if let r = rotationGrip(at: p) {
+            drag = .rotating(r.shape.id, base: r.shape, center: r.center, start: atan2(p.y - r.center.y, p.x - r.center.x))
             return
         }
         let shift = event.modifierFlags.contains(.shift)
@@ -524,8 +579,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             setNeedsDisplay(Self.rect(start, p).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
         case .handle(let id, let handle, let anchor)?:
             // The fixed point is taken at mouse-down, so dragging past the opposite corner flips the
-            // shape instead of collapsing it.
-            let rect = CGRect(x: min(anchor.x, p.x), y: min(anchor.y, p.y), width: abs(p.x - anchor.x), height: abs(p.y - anchor.y))
+            // shape instead of collapsing it. A turned shape resizes along its own sides: the size
+            // is measured in its frame, the centre stays halfway between the corners.
+            let angle = model.shapes.first(where: { $0.id == id })?.rotation ?? 0
+            let v = CGPoint(x: p.x - anchor.x, y: p.y - anchor.y).applying(CGAffineTransform(rotationAngle: -angle))
+            let size = CGSize(width: abs(v.x), height: abs(v.y))
+            let rect = CGRect(x: (anchor.x + p.x - size.width) / 2, y: (anchor.y + p.y - size.height) / 2,
+                              width: size.width, height: size.height)
             change(id, live: true) { a in
                 switch (a.kind, handle) {
                 case (.arrow, .arrowStart): a.kind = .arrow(from: p, to: anchor)
@@ -542,15 +602,29 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case (.ellipse, .corner): a.kind = .ellipse(rect)
                 case (.text(let origin, _), .tailBase):
                     let box = self.renderer.textBackgroundRect(a) ?? .null
-                    let q = CGPoint(x: min(max(p.x, box.minX), box.maxX), y: min(max(p.y, box.minY), box.maxY))
+                    let l = p.applying(self.renderer.transform(a).inverted())
+                    let q = CGPoint(x: min(max(l.x, box.minX), box.maxX), y: min(max(l.y, box.minY), box.maxY))
                     a.tailBase = CGPoint(x: q.x - origin.x, y: q.y - origin.y)
                 case (.text, .tail):
                     // Dragged back into the background, the tail goes away.
                     let box = self.renderer.textBackgroundRect(a) ?? .null
-                    a.tail = box.contains(p) ? nil : p
+                    a.tail = box.contains(p.applying(self.renderer.transform(a).inverted())) ? nil : p
                 default: break
                 }
             }
+        case .rotating(let id, let base, let center, let start)?:
+            var turn = atan2(p.y - center.y, p.x - center.x) - start
+            if event.modifierFlags.contains(.shift) {
+                // Shift snaps the shape's own angle (an arrow's direction) to 15 degrees.
+                let step = CGFloat.pi / 12
+                let own: CGFloat = switch base.kind {
+                case .arrow(let f, let t): atan2(t.y - f.y, t.x - f.x)
+                default: base.rotation ?? 0
+                }
+                turn = ((own + turn) / step).rounded() * step - own
+            }
+            change(id, live: true) { $0 = base.rotated(by: turn, about: center) }
+            setRotationCursor(grip: p, center: center)
         case nil: break
         }
         // A shape dragged past the canvas enlarges it while dragging.
@@ -615,15 +689,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     /// The point that stays put while a handle is dragged: the other arrow end or the opposite corner.
-    private static func anchor(_ a: Annotation, for handle: Handle) -> CGPoint {
+    private func anchor(_ a: Annotation, for handle: Handle) -> CGPoint {
         switch (a.kind, handle) {
         case (.arrow(_, let to), .arrowStart): return to
         case (.arrow(let from, _), .arrowEnd): return from
         case (.rectangle(let r), .corner(let i)), (.pixelate(let r), .corner(let i)), (.solid(let r), .corner(let i)),
              (.spotlight(let r), .corner(let i)), (.ellipse(let r), .corner(let i)):
-            let s = r.standardized
-            return [CGPoint(x: s.maxX, y: s.maxY), CGPoint(x: s.minX, y: s.maxY),
-                    CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY)][i]
+            return Self.corners(r.standardized, renderer.transform(a))[(i + 2) % 4]
         default: return .zero
         }
     }
@@ -772,14 +844,77 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard tool == .eyedropper else { return }
+        guard tool == .eyedropper else {
+            if let r = rotationGrip(at: point(event)) {
+                setRotationCursor(grip: r.grip, center: r.center)
+            } else if showsRotationCursor {
+                showsRotationCursor = false
+                NSCursor.arrow.set()
+            }
+            return
+        }
         hoverPoint = point(event)
         setNeedsDisplay(sampleRect)
         sampleRect = sampleFrame(at: hoverPoint!)
         setNeedsDisplay(sampleRect)
     }
 
+    private var showsRotationCursor = false
+    /// Turning cursors by direction, in 10-degree steps, made on first use.
+    private var rotationCursors: [Int: NSCursor] = [:]
+
+    /// A curved two-headed arrow bowing away from `center` towards `grip`, as in Figma.
+    private func setRotationCursor(grip: CGPoint, center: CGPoint) {
+        let step = Int((atan2(grip.y - center.y, grip.x - center.x) * 180 / .pi / 10).rounded())
+        let key = (step % 36 + 36) % 36
+        let cursor = rotationCursors[key] ?? {
+            let c = Self.rotationCursor(angle: CGFloat(key) * 10 * .pi / 180)
+            rotationCursors[key] = c
+            return c
+        }()
+        cursor.set()
+        showsRotationCursor = true
+    }
+
+    private static func rotationCursor(angle: CGFloat) -> NSCursor {
+        let side: CGFloat = 28
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.translateBy(x: side / 2, y: side / 2)
+            ctx.rotate(by: angle)
+            // The usual rotate cursor: a quarter-circle arc bowing out along +x with a filled head at
+            // each end, black on a white halo so it reads on any screenshot.
+            let radius: CGFloat = 9, half = CGFloat.pi / 4
+            let c = CGPoint(x: -radius * 0.85, y: 0)
+            let arc = CGMutablePath()
+            arc.addArc(center: c, radius: radius, startAngle: -half, endAngle: half, clockwise: false)
+            let heads = CGMutablePath()
+            for (a, dir) in [(-half, CGFloat(-1)), (half, CGFloat(1))] {
+                let end = CGPoint(x: c.x + radius * cos(a), y: c.y + radius * sin(a))
+                // Along the tangent, away from the arc, and across it.
+                let tx = -sin(a) * dir, ty = cos(a) * dir, nx = cos(a), ny = sin(a)
+                heads.move(to: CGPoint(x: end.x + tx * 4.5, y: end.y + ty * 4.5))
+                heads.addLine(to: CGPoint(x: end.x + nx * 3.3 - tx * 0.3, y: end.y + ny * 3.3 - ty * 0.3))
+                heads.addLine(to: CGPoint(x: end.x - nx * 3.3 - tx * 0.3, y: end.y - ny * 3.3 - ty * 0.3))
+                heads.closeSubpath()
+            }
+            // One outline, so the halo leaves no seam where the heads meet the arc.
+            let shape = arc.copy(strokingWithWidth: 1.7, lineCap: .butt, lineJoin: .miter, miterLimit: 4).union(heads)
+            ctx.addPath(shape)
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(2.4)
+            ctx.setLineJoin(.round)
+            ctx.strokePath()
+            ctx.addPath(shape)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.fillPath()
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: side / 2, y: side / 2))
+    }
+
     override func mouseExited(with event: NSEvent) {
+        if showsRotationCursor, drag == nil { showsRotationCursor = false; NSCursor.arrow.set() }
         hoverPoint = nil
         setNeedsDisplay(sampleRect)
         sampleRect = .null
@@ -963,6 +1098,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.containerSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.delegate = self
+        // A turned text is edited turned, about its origin like the finished text.
+        tv.frameRotation = CGFloat((a.rotation ?? 0) * 180 / .pi)
         addSubview(tv)
         textEditor = tv
         window?.makeFirstResponder(tv)
