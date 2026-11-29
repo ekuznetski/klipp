@@ -251,7 +251,7 @@ private final class PreviewView: NSView, NSDraggingSource {
                 zoom.fromValue = imageLayer.presentation()?.transform ?? imageLayer.transform
                 zoom.toValue = to
                 zoom.duration = PreviewHover.duration
-                zoom.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                zoom.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 imageLayer.add(zoom, forKey: "hoverZoom")
             } else {
                 imageLayer.removeAnimation(forKey: "hoverZoom")
