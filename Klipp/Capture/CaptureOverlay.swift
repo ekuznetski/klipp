@@ -19,7 +19,8 @@ final class CaptureOverlayWindow: NSPanel {
         isReleasedWhenClosed = false
         animationBehavior = .none
         contentView = overlay
-        acceptsMouseMovedEvents = true
+        // No acceptsMouseMovedEvents: the overlay's tracking area already delivers mouseMoved, and
+        // the window would send each move a second time to the overlay as first responder.
         setFrame(screen.frame, display: false)
     }
 
