@@ -1,13 +1,13 @@
 import AppKit
 
-/// A small round button in a top corner of a screenshot card (preview, pin) with a 44 pt hit area
-/// around it. Hovering that area darkens the corner with a soft radial shade, so the bigger target is
+/// A small round button in a top corner of a screenshot card (preview, pin) with a hit area around
+/// it: the glyph plus its gap to the card's edges on every side. Hovering that area darkens the corner with a soft radial shade, so the bigger target is
 /// visible; a click anywhere in it presses the button.
 @MainActor
 final class CornerButton: NSView {
     enum Corner { case topLeft, topRight }
 
-    static let size: CGFloat = 44
+    private let size: CGFloat
     private let corner: Corner
     private let action: () -> Void
     private let shade = CAGradientLayer()
@@ -17,7 +17,8 @@ final class CornerButton: NSView {
     init(symbol: String, label: String, tooltip: String, corner: Corner, inset: CGFloat, action: @escaping () -> Void) {
         self.corner = corner
         self.action = action
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
+        size = 20 + 2 * inset
+        super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
         // From the very corner outward: dark at the corner, gone by the far edges of the area.
         shade.type = .radial
@@ -57,8 +58,8 @@ final class CornerButton: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(self)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: Self.size),
-            heightAnchor.constraint(equalToConstant: Self.size),
+            widthAnchor.constraint(equalToConstant: size),
+            heightAnchor.constraint(equalToConstant: size),
             topAnchor.constraint(equalTo: host.topAnchor),
             corner == .topLeft ? leadingAnchor.constraint(equalTo: host.leadingAnchor)
                 : trailingAnchor.constraint(equalTo: host.trailingAnchor),
