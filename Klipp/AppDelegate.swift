@@ -20,10 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
+        menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "")
         menu.addItem(withTitle: "Capture Area", action: #selector(captureArea), keyEquivalent: "").tag = 1
         menu.addItem(withTitle: "Capture Full Screen", action: #selector(captureFullScreen), keyEquivalent: "").tag = 2
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "")
         menu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Klipp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
