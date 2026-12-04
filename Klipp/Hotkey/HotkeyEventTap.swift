@@ -1,4 +1,3 @@
-import AppKit
 import CoreGraphics
 import Foundation
 import KlippCore
@@ -12,6 +11,17 @@ private func hotkeyTapCallback(proxy: CGEventTapProxy, type: CGEventType, event:
 
 /// CGEventTap on a dedicated thread. It sees the combo before the system shortcut handling and swallows it.
 /// Needs Accessibility; `start()` reports failure so the caller can fall back to Carbon.
+/// Seconds of the mach_absolute_time clock, for timing a key press from its event to the capture.
+func machSeconds(_ ticks: UInt64) -> TimeInterval {
+    Double(ticks) * machTimebase.numer / machTimebase.denom / 1_000_000_000
+}
+
+private let machTimebase: (numer: Double, denom: Double) = {
+    var info = mach_timebase_info_data_t()
+    mach_timebase_info(&info)
+    return (Double(info.numer), Double(info.denom))
+}()
+
 final class HotkeyEventTap: @unchecked Sendable {
     typealias RecordHandler = @Sendable (_ keyCode: UInt16, _ modifiers: HotkeyModifiers) -> Void
 
@@ -19,7 +29,7 @@ final class HotkeyEventTap: @unchecked Sendable {
     /// One matcher per action; every key event goes through all of them.
     private var matchers: [HotkeyAction: HotkeyMatcher] = [:]
     private var recordHandler: RecordHandler?
-    /// Fired with when the key went down and when the tap saw it, both in `systemUptime` seconds.
+    /// Fired with when the key went down and when the tap saw it, both in `machSeconds` seconds.
     typealias FireHandler = @Sendable (_ action: HotkeyAction, _ pressedAt: TimeInterval, _ tappedAt: TimeInterval) -> Void
     private let onFire: FireHandler
 
@@ -126,9 +136,9 @@ final class HotkeyEventTap: @unchecked Sendable {
             if type == .keyDown { handler(keyCode, modifiers) }
             return nil
         case .verdict(let consume, let fire):
-            // NSEvent's timestamp is documented in seconds since startup, the clock of systemUptime;
-            // CGEvent's raw timestamp has no documented unit on Apple silicon.
-            if let fire { onFire(fire, NSEvent(cgEvent: event)?.timestamp ?? now, now) }
+            // A tapped event's timestamp is in mach_absolute_time ticks (measured: read as nanoseconds,
+            // as NSEvent(cgEvent:) does, it ran at 1/41.67 of real time), so both ends use that clock.
+            if let fire { onFire(fire, machSeconds(event.timestamp), machSeconds(mach_absolute_time())) }
             return consume ? nil : Unmanaged.passUnretained(event)
         }
     }

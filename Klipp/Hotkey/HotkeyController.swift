@@ -76,14 +76,14 @@ final class HotkeyController {
 
     // MARK: Mode
 
-    /// `pressedAt` and `tappedAt` (systemUptime seconds) come from the event tap; Carbon has neither.
+    /// `pressedAt` and `tappedAt` (`machSeconds`) come from the event tap; Carbon has neither.
     private func fire(_ action: HotkeyAction, pressedAt: TimeInterval? = nil, tappedAt: TimeInterval? = nil) {
         // A press that slipped in while recording started belongs to the recorder, not to a capture.
         guard !isRecording else { return }
         var timing = ""
         if let pressedAt, let tappedAt {
             let ms = { (t: TimeInterval) in Int((t * 1000).rounded()) }
-            timing = " keyToTap=\(ms(tappedAt - pressedAt))ms tapToMain=\(ms(ProcessInfo.processInfo.systemUptime - tappedAt))ms"
+            timing = " keyToTap=\(ms(tappedAt - pressedAt))ms tapToMain=\(ms(machSeconds(mach_absolute_time()) - tappedAt))ms"
         }
         log.notice("hotkey fired action=\(action.rawValue, privacy: .public) mode=\(String(describing: self.mode), privacy: .public)\(timing, privacy: .public)")
         onFire?(action)
