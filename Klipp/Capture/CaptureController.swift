@@ -18,6 +18,7 @@ final class CaptureController {
     private var previousApp: NSRunningApplication?
     private var cursorHidden = false
     private var startedAt: UInt64 = 0
+    private var lastStartAt: UInt64?
 
     /// The app's one controller, for "Recapture Same Area" from the history.
     private(set) static weak var shared: CaptureController?
@@ -52,17 +53,24 @@ final class CaptureController {
             Log.capture.notice("start ignored grabbing=\(self.grabbingDisplay, privacy: .public) capturing=\(self.isCapturing, privacy: .public) askingPermission=\(self.askingPermission, privacy: .public)")
             return
         }
+        let t0 = DispatchTime.now().uptimeNanoseconds
         askingPermission = true
         let granted = CapturePermission.ensureGranted()
         askingPermission = false
         guard granted else { Log.capture.error("start: screen recording not granted"); return }
-        startedAt = DispatchTime.now().uptimeNanoseconds
+        startedAt = t0
+        // Seconds since the previous capture started: a first capture after a pause is compared
+        // with the quick ones right after it.
+        let idle = lastStartAt.map { String((t0 - $0) / 1_000_000_000) } ?? "first"
+        lastStartAt = t0
+        let tPermission = elapsedMs(since: t0)
         PreviewPanel.shared.captureActive = true
-        Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public)")
+        Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public) idle=\(idle, privacy: .public)s")
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
         // frames replace the live view a moment later, before anything on screen can change.
         let onScreen = Self.onScreenWindows()
+        let tWindowList = elapsedMs(since: t0)
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         windowSources = [:]
         for screen in NSScreen.screens {
@@ -78,6 +86,7 @@ final class CaptureController {
             overlays[id] = window
             window.orderFrontRegardless()
         }
+        let tOverlays = elapsedMs(since: t0)
         let mouse = NSEvent.mouseLocation
         let active = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.displayID
             ?? NSScreen.main?.displayID
@@ -87,6 +96,7 @@ final class CaptureController {
             window.makeFirstResponder(window.overlay)
             window.overlay.refreshAtMouse()
         }
+        let tKey = elapsedMs(since: t0)
         // Other processes reset the system cursor to the arrow at any moment (measured: every
         // 20-30 ms while the mouse moves), so a crosshair cursor cannot be kept reliably. The
         // cursor is hidden for the capture and the overlay draws the pointer itself. Hiding
@@ -99,6 +109,7 @@ final class CaptureController {
         }
         NSCursor.hide()
         cursorHidden = true
+        let tActivate = elapsedMs(since: t0)
 
         session += 1
         let current = session
@@ -115,8 +126,9 @@ final class CaptureController {
                     Self.report(error)
                     return
                 }
-                Log.capture.info("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms")
+                let arrived = DispatchTime.now().uptimeNanoseconds
                 window.overlay.setFrozen(image)
+                Log.capture.notice("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms, shown with loupe in \(elapsedMs(since: arrived), privacy: .public) ms")
                 if let (pid, rect) = self.pendingFinish, pid == id {
                     self.pendingFinish = nil
                     self.finish(display: id, selection: rect)
@@ -126,8 +138,16 @@ final class CaptureController {
         // Klipp's windows are excluded from the frame through the cached list of apps with windows
         // on screen. A list fetched while Klipp showed nothing lacks Klipp; then grab once the
         // overlay is on screen, so the fresh list contains it and the overlay stays out of the frame.
-        Log.capture.info("overlays shown in \(elapsedMs(since: self.startedAt), privacy: .public) ms, grab \(self.grabber.listsKlipp ? "now" : "after overlay is visible", privacy: .public)")
-        if grabber.listsKlipp || keyWindow == nil { grab() } else { keyWindow?.onVisible = grab }
+        // Cumulative ms since the press reached start(): permission check, window list, overlays
+        // ordered front, key window with its first draw, app activation.
+        Log.capture.notice("start steps permission=\(tPermission, privacy: .public) windowList=\(tWindowList, privacy: .public) overlays=\(tOverlays, privacy: .public) key=\(tKey, privacy: .public) activate=\(tActivate, privacy: .public) ms, grab \(self.grabber.listsKlipp ? "now" : "after overlay is visible", privacy: .public)")
+        let grabNow = grabber.listsKlipp || keyWindow == nil
+        if grabNow { grab() }
+        keyWindow?.onVisible = { [weak self] in
+            guard let self, self.session == current else { return }
+            Log.capture.notice("overlay visible after \(elapsedMs(since: self.startedAt), privacy: .public) ms")
+            if !grabNow { grab() }
+        }
     }
 
     private func finish(display id: CGDirectDisplayID, selection: CGRect?) {

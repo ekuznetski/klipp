@@ -44,8 +44,11 @@ final class ScreenGrabber {
         Task {
             await refreshTask?.value
             if content.map({ !displays.isSubset(of: Set($0.displays.map(\.displayID))) }) ?? true {
-                Log.capture.info("shareable content missing a display, fetching")
-                do { content = try await Self.fetch() } catch {
+                let fetchStart = DispatchTime.now().uptimeNanoseconds
+                do {
+                    content = try await Self.fetch()
+                    Log.capture.notice("shareable content missing a display, fetched in \(elapsedMs(since: fetchStart), privacy: .public) ms")
+                } catch {
                     Log.capture.error("shareable content fetch failed: \(error.localizedDescription, privacy: .public)")
                     displays.forEach { deliver($0, .failure(error)) }
                     return
@@ -56,8 +59,9 @@ final class ScreenGrabber {
             // a fetch now contains Klipp and its windows are excluded.
             let pid = ProcessInfo.processInfo.processIdentifier
             if let cached = content, !cached.applications.contains(where: { $0.processID == pid }) {
-                Log.capture.info("cached content lacks Klipp, fetching with the overlay on screen")
+                let fetchStart = DispatchTime.now().uptimeNanoseconds
                 content = try? await Self.fetch()
+                Log.capture.notice("cached content lacked Klipp, fetched with the overlay on screen in \(elapsedMs(since: fetchStart), privacy: .public) ms")
             }
             guard let content else {
                 displays.forEach { deliver($0, .failure(CocoaError(.featureUnsupported))) }

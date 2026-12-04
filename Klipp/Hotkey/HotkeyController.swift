@@ -32,7 +32,9 @@ final class HotkeyController {
 
     private init() {
         hotkeys = store.loadAll()
-        tap = HotkeyEventTap { action in Task { @MainActor in HotkeyController.shared.fire(action) } }
+        tap = HotkeyEventTap { action, pressedAt, tappedAt in
+            Task { @MainActor in HotkeyController.shared.fire(action, pressedAt: pressedAt, tappedAt: tappedAt) }
+        }
         // Carbon ids: 1 area capture, 2 the preview's Esc, 3 full screen.
         for (action, id) in [(HotkeyAction.capture, UInt32(1)), (.captureFullScreen, 3)] {
             carbon[action] = CarbonHotkey(id: id) { HotkeyController.shared.fire(action) }
@@ -74,10 +76,16 @@ final class HotkeyController {
 
     // MARK: Mode
 
-    private func fire(_ action: HotkeyAction) {
+    /// `pressedAt` and `tappedAt` (systemUptime seconds) come from the event tap; Carbon has neither.
+    private func fire(_ action: HotkeyAction, pressedAt: TimeInterval? = nil, tappedAt: TimeInterval? = nil) {
         // A press that slipped in while recording started belongs to the recorder, not to a capture.
         guard !isRecording else { return }
-        log.notice("hotkey fired action=\(action.rawValue, privacy: .public) mode=\(String(describing: self.mode), privacy: .public)")
+        var timing = ""
+        if let pressedAt, let tappedAt {
+            let ms = { (t: TimeInterval) in Int((t * 1000).rounded()) }
+            timing = " keyToTap=\(ms(tappedAt - pressedAt))ms tapToMain=\(ms(ProcessInfo.processInfo.systemUptime - tappedAt))ms"
+        }
+        log.notice("hotkey fired action=\(action.rawValue, privacy: .public) mode=\(String(describing: self.mode), privacy: .public)\(timing, privacy: .public)")
         onFire?(action)
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import KlippCore
@@ -18,13 +19,15 @@ final class HotkeyEventTap: @unchecked Sendable {
     /// One matcher per action; every key event goes through all of them.
     private var matchers: [HotkeyAction: HotkeyMatcher] = [:]
     private var recordHandler: RecordHandler?
-    private let onFire: @Sendable (HotkeyAction) -> Void
+    /// Fired with when the key went down and when the tap saw it, both in `systemUptime` seconds.
+    typealias FireHandler = @Sendable (_ action: HotkeyAction, _ pressedAt: TimeInterval, _ tappedAt: TimeInterval) -> Void
+    private let onFire: FireHandler
 
     private var running = false
     private var runLoop: CFRunLoop?
     private var tap: CFMachPort?
 
-    init(onFire: @escaping @Sendable (HotkeyAction) -> Void) { self.onFire = onFire }
+    init(onFire: @escaping FireHandler) { self.onFire = onFire }
 
     var isRunning: Bool { lock.withLock { running } }
 
@@ -123,7 +126,9 @@ final class HotkeyEventTap: @unchecked Sendable {
             if type == .keyDown { handler(keyCode, modifiers) }
             return nil
         case .verdict(let consume, let fire):
-            if let fire { onFire(fire) }
+            // NSEvent's timestamp is documented in seconds since startup, the clock of systemUptime;
+            // CGEvent's raw timestamp has no documented unit on Apple silicon.
+            if let fire { onFire(fire, NSEvent(cgEvent: event)?.timestamp ?? now, now) }
             return consume ? nil : Unmanaged.passUnretained(event)
         }
     }
