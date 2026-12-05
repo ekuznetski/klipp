@@ -35,8 +35,8 @@ final class HotkeyController {
         tap = HotkeyEventTap { action, pressedAt, tappedAt in
             Task { @MainActor in HotkeyController.shared.fire(action, pressedAt: pressedAt, tappedAt: tappedAt) }
         }
-        // Carbon ids: 1 area capture, 2 the preview's Esc, 3 full screen.
-        for (action, id) in [(HotkeyAction.capture, UInt32(1)), (.captureFullScreen, 3)] {
+        // Carbon ids: 1 area capture, 2 the preview's Esc, 3 full screen, 4 open the editor.
+        for (action, id) in [(HotkeyAction.capture, UInt32(1)), (.captureFullScreen, 3), (.openEditor, 4)] {
             carbon[action] = CarbonHotkey(id: id) { HotkeyController.shared.fire(action) }
         }
     }

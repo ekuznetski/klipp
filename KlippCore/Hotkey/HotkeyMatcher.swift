@@ -77,23 +77,42 @@ public enum HotkeyRecorder {
 
 /// What a global shortcut does.
 public enum HotkeyAction: String, CaseIterable, Sendable {
-    case capture, captureFullScreen
+    case capture, captureFullScreen, openEditor
 
-    /// Area capture starts on Cmd+Shift+5. Full screen starts with none: Cmd+Shift+3 is the system's
-    /// own until the owner turns that shortcut off.
-    public var defaultHotkey: Hotkey? { self == .capture ? .defaultCapture : nil }
+    /// Area capture starts on Cmd+Shift+5 and the editor on Cmd+Shift+6. Full screen starts with
+    /// none: Cmd+Shift+3 is the system's own until the owner turns that shortcut off.
+    public var defaultHotkey: Hotkey? {
+        switch self {
+        case .capture: .defaultCapture
+        case .captureFullScreen: nil
+        case .openEditor: .defaultOpenEditor
+        }
+    }
 
-    public var title: String { self == .capture ? "Capture area" : "Capture full screen" }
+    public var title: String {
+        switch self {
+        case .capture: "Capture area"
+        case .captureFullScreen: "Capture full screen"
+        case .openEditor: "Open latest in editor"
+        }
+    }
 }
 
 public struct HotkeyStore {
     public static let key = "captureHotkey"
     public static let fullScreenKey = "captureFullScreenHotkey"
+    public static let openEditorKey = "openEditorHotkey"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    private static func key(_ action: HotkeyAction) -> String { action == .capture ? key : fullScreenKey }
+    private static func key(_ action: HotkeyAction) -> String {
+        switch action {
+        case .capture: key
+        case .captureFullScreen: fullScreenKey
+        case .openEditor: openEditorKey
+        }
+    }
 
     /// The stored shortcut; an empty string means cleared on purpose, nothing or garbage the default.
     public func load(_ action: HotkeyAction = .capture) -> Hotkey? {

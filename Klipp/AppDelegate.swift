@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "")
+        menu.addItem(withTitle: "Open Klipp", action: #selector(openKlipp), keyEquivalent: "").tag = 3
         menu.addItem(withTitle: "Capture Area", action: #selector(captureArea), keyEquivalent: "").tag = 1
         menu.addItem(withTitle: "Capture Full Screen", action: #selector(captureFullScreen), keyEquivalent: "").tag = 2
         menu.addItem(.separator())
@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch action {
             case .capture: self?.capture.start()
             case .captureFullScreen: self?.capture.captureFullScreen()
+            case .openEditor: EditorWindowController.shared.openLatest()
             }
         }
     }
@@ -50,9 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func captureArea() { capture.start() }
     @objc private func captureFullScreen() { capture.captureFullScreen() }
 
-    /// The capture items show the current shortcuts, which can change in Settings at any time.
+    /// The menu items show the current shortcuts, which can change in Settings at any time.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        for (tag, action) in [(1, HotkeyAction.capture), (2, .captureFullScreen)] {
+        for (tag, action) in [(1, HotkeyAction.capture), (2, .captureFullScreen), (3, .openEditor)] {
             guard let item = menu.item(withTag: tag) else { continue }
             let key = HotkeyController.shared.hotkeys[action].flatMap { h in
                 HotkeyKeyMap.name(for: h.keyCode).map { ($0.count == 1 ? $0.lowercased() : "", h.modifiers) }

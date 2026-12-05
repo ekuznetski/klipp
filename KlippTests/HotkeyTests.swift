@@ -75,6 +75,17 @@ struct HotkeyTests {
         #expect(store.load(.capture) == .defaultCapture)
     }
 
+    @Test func openEditorStartsOnCmdShift6AndClearingIsKept() throws {
+        let suite = "klipp.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HotkeyStore(defaults: defaults)
+        #expect(store.load(.openEditor) == Hotkey(modifiers: [.command, .shift], keyCode: 22))
+        store.save(nil, for: .openEditor)
+        #expect(store.load(.openEditor) == nil)
+        #expect(store.loadAll()[.capture] == .defaultCapture)
+    }
+
     @Test func aDuplicateStoredShortcutIsDroppedForTheLaterAction() throws {
         let suite = "klipp.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

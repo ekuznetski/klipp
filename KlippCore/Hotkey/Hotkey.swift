@@ -62,6 +62,8 @@ public struct Hotkey: Equatable, Hashable, Sendable {
     }
 
     public static let defaultCapture = Hotkey(modifiers: [.command, .shift], keyCode: 23)
+    /// Cmd+Shift+6: next to the capture shortcut. macOS uses it only for a Touch Bar screenshot.
+    public static let defaultOpenEditor = Hotkey(modifiers: [.command, .shift], keyCode: 22)
 
     static let functionKeyCodes: Set<UInt16> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
 
