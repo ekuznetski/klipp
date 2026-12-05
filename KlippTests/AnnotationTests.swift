@@ -42,7 +42,8 @@ struct AnnotationTests {
     }
 
     @Test func textHasASolidBackgroundAndContrastingInk() {
-        let text = Annotation(kind: .text(origin: CGPoint(x: 20, y: 20), string: "Hi"), color: red, size: .medium)
+        // Far enough from the edges that the background stays inside the image (no canvas growth).
+        let text = Annotation(kind: .text(origin: CGPoint(x: 40, y: 40), string: "Hi"), color: red, size: .medium)
         let frame = renderer.bounds(text)
         let out = renderer.flatten([text], original: blank())!
         let corner = pixel(out, Int(frame.minX) + 2, Int(frame.minY) + 2)

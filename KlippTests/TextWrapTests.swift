@@ -51,7 +51,20 @@ struct TextWrapTests {
     @Test func captionBesideTheImageWrapsAtTheCanvasEdge() {
         let a = text("x", at: CGPoint(x: image.width + 50, y: 10))
         let right = renderer.canvasLimit(imageSize: image).maxX
-        #expect(abs(renderer.textWrapWidth(a)! - (right - 7 * renderer.scale - (image.width + 50))) < 0.5)
+        #expect(abs(renderer.textWrapWidth(a)! - (right - 0.6 * renderer.fontSize(a) - (image.width + 50))) < 0.5)
+    }
+
+    @Test func paddingGrowsWithTheLetters() {
+        for size in [SizeLevel.small, .medium, .large] {
+            let a = Annotation(kind: .text(origin: CGPoint(x: 10, y: 10), string: "Hi"), color: RGBA(1, 0, 0), size: size)
+            let inner = layout(a).frame, box = renderer.textBackgroundRect(a)!
+            let f = renderer.fontSize(a)
+            #expect(abs(inner.minX - box.minX - 0.6 * f) < 0.01)
+            #expect(abs(inner.minY - box.minY - 0.35 * f) < 0.01)
+        }
+        // Medium at scale 1: 12 points at the sides, 7 above and below.
+        let medium = AnnotationRenderer(scale: 1).textPaddingX(fontSize: SizeLevel.medium.fontSize)
+        #expect(medium == 12)
     }
 
     @Test func withoutTheImageSizeNothingWraps() {

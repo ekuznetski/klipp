@@ -19,9 +19,10 @@ public struct AnnotationRenderer: Sendable {
     public func lineWidth(_ a: Annotation) -> CGFloat { a.size.lineWidth * scale }
     public func fontSize(_ a: Annotation) -> CGFloat { a.size.fontSize * scale }
     var cornerRadius: CGFloat { 4 * scale }
-    /// Space around a text inside its background: more at the sides than above and below.
-    var textPaddingX: CGFloat { 7 * scale }
-    var textPaddingY: CGFloat { 3 * scale }
+    /// Space around a text inside its background, in proportion to the letters so every size looks
+    /// alike: more at the sides than above and below (12 and 7 points for the medium size).
+    func textPaddingX(fontSize: CGFloat) -> CGFloat { 0.6 * fontSize }
+    func textPaddingY(fontSize: CGFloat) -> CGFloat { 0.35 * fontSize }
     var pixelBlock: CGFloat { max(8 * scale, 1) }
 
     // MARK: Drawing
@@ -318,7 +319,9 @@ public struct AnnotationRenderer: Sendable {
     /// Colour of the letters on a text annotation's background.
     public func textInk(_ a: Annotation) -> RGBA { a.color.isLight ? RGBA(0, 0, 0) : RGBA(1, 1, 1) }
 
-    func textBackground(_ layout: TextLayout) -> CGRect { layout.frame.insetBy(dx: -textPaddingX, dy: -textPaddingY) }
+    func textBackground(_ layout: TextLayout) -> CGRect {
+        layout.frame.insetBy(dx: -textPaddingX(fontSize: layout.fontSize), dy: -textPaddingY(fontSize: layout.fontSize))
+    }
 
     /// The rounded background of a text annotation (without its tail) in its own upright frame
     /// (see `transform`), or nil for other shapes.
@@ -591,6 +594,7 @@ public struct AnnotationRenderer: Sendable {
         public let frame: CGRect
         let ascent: CGFloat
         let lineHeight: CGFloat
+        let fontSize: CGFloat
     }
 
     /// Widest a text's lines may be before they wrap: up to the screenshot's right edge, less the
@@ -600,7 +604,7 @@ public struct AnnotationRenderer: Sendable {
     public func textWrapWidth(_ a: Annotation) -> CGFloat? {
         guard let imageSize, case .text(let origin, _) = a.kind else { return nil }
         let right = origin.x < imageSize.width ? imageSize.width : canvasLimit(imageSize: imageSize).maxX
-        return max(right - textPaddingX - origin.x, 4 * fontSize(a))
+        return max(right - textPaddingX(fontSize: fontSize(a)) - origin.x, 4 * fontSize(a))
     }
 
     /// Lines of `string` at `origin`: one per line break typed, and with `maxWidth` also wrapped
@@ -646,7 +650,7 @@ public struct AnnotationRenderer: Sendable {
         }
         let frame = CGRect(x: origin.x, y: origin.y, width: width.rounded(.up),
                            height: lineHeight * CGFloat(lines.count))
-        return TextLayout(lines: lines, frame: frame, ascent: ascent, lineHeight: lineHeight)
+        return TextLayout(lines: lines, frame: frame, ascent: ascent, lineHeight: lineHeight, fontSize: fontSize)
     }
 
     private static func visibleWidth(_ line: CTLine) -> CGFloat {
