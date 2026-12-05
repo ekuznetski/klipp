@@ -6,8 +6,13 @@ import Foundation
 /// the origin at the top-left (y down): the canvas view is flipped and `flatten` sets this up.
 public struct AnnotationRenderer: Sendable {
     public let scale: CGFloat
+    /// Size of the screenshot in pixels, so texts wrap at its right edge; nil leaves lines unwrapped.
+    public let imageSize: CGSize?
 
-    public init(scale: Double) { self.scale = CGFloat(scale) }
+    public init(scale: Double, imageSize: CGSize? = nil) {
+        self.scale = CGFloat(scale)
+        self.imageSize = imageSize
+    }
 
     // MARK: Metrics (pixels)
 
@@ -295,7 +300,7 @@ public struct AnnotationRenderer: Sendable {
     /// The background in the text's own upright frame (the context is already turned).
     private func fillTextBackground(_ a: Annotation, in ctx: CGContext) -> TextLayout? {
         guard case .text(let origin, let string) = a.kind else { return nil }
-        let layout = textLayout(string, origin: origin, fontSize: fontSize(a))
+        let layout = textLayout(string, origin: origin, fontSize: fontSize(a), maxWidth: textWrapWidth(a))
         let box = textBackground(layout)
         ctx.saveGState()
         ctx.setFillColor(a.color.cgColor)
@@ -319,7 +324,7 @@ public struct AnnotationRenderer: Sendable {
     /// (see `transform`), or nil for other shapes.
     public func textBackgroundRect(_ a: Annotation) -> CGRect? {
         guard case .text(let origin, let string) = a.kind else { return nil }
-        return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
+        return textBackground(textLayout(string, origin: origin, fontSize: fontSize(a), maxWidth: textWrapWidth(a)))
     }
 
     /// A comic-style tail from `box` to `tip`: a wedge whose base lies inside the background,
@@ -528,7 +533,7 @@ public struct AnnotationRenderer: Sendable {
                 .boundingBox.insetBy(dx: -w, dy: -w)
         case .rectangle(let r), .ellipse(let r): return r.standardized.insetBy(dx: -w / 2, dy: -w / 2)
         case .text(let origin, let string):
-            let box = textBackground(textLayout(string, origin: origin, fontSize: fontSize(a)))
+            let box = textBackground(textLayout(string, origin: origin, fontSize: fontSize(a), maxWidth: textWrapWidth(a)))
             guard let tip = localTail(a), !box.contains(tip) else { return box }
             return box.union(CGRect(origin: tip, size: .zero)).insetBy(dx: -1, dy: -1)
         case .pixelate(let r), .solid(let r), .spotlight(let r): return r.standardized
@@ -588,23 +593,64 @@ public struct AnnotationRenderer: Sendable {
         let lineHeight: CGFloat
     }
 
-    public func textLayout(_ string: String, origin: CGPoint, fontSize: CGFloat) -> TextLayout {
+    /// Widest a text's lines may be before they wrap: up to the screenshot's right edge, less the
+    /// background's padding. A text that starts past the screenshot (a caption beside it) wraps at
+    /// the edge of the canvas instead. Never narrower than four letters, so a text placed at the
+    /// very edge stays readable. Nil (no wrapping) when the image size is unknown.
+    public func textWrapWidth(_ a: Annotation) -> CGFloat? {
+        guard let imageSize, case .text(let origin, _) = a.kind else { return nil }
+        let right = origin.x < imageSize.width ? imageSize.width : canvasLimit(imageSize: imageSize).maxX
+        return max(right - textPaddingX - origin.x, 4 * fontSize(a))
+    }
+
+    /// Lines of `string` at `origin`: one per line break typed, and with `maxWidth` also wrapped
+    /// there, between words, or inside a word that is wider than the whole line.
+    public func textLayout(_ string: String, origin: CGPoint, fontSize: CGFloat, maxWidth: CGFloat? = nil) -> TextLayout {
         let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
             ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
         let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), leading = CTFontGetLeading(font)
         let lineHeight = (ascent + descent + leading).rounded(.up)
         let text = string.isEmpty ? " " : string
-        let lines = text.components(separatedBy: "\n").map { line -> CTLine in
-            let attributed = NSAttributedString(string: line.isEmpty ? " " : line, attributes: [
+        var lines: [CTLine] = []
+        var width: CGFloat = 0
+        for paragraph in text.components(separatedBy: "\n") {
+            let attributed = NSAttributedString(string: paragraph.isEmpty ? " " : paragraph, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
                 NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
             ])
-            return CTLineCreateWithAttributedString(attributed)
+            guard let maxWidth else {
+                let line = CTLineCreateWithAttributedString(attributed)
+                lines.append(line)
+                width = max(width, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                continue
+            }
+            let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+            let length = attributed.length
+            var start = 0
+            while start < length {
+                // At least one letter per line, even when that letter alone is wider than the line.
+                var count = max(CTTypesetterSuggestLineBreak(typesetter, start, Double(maxWidth)), 1)
+                var line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
+                // A word wider than the line is cut between letters.
+                if Self.visibleWidth(line) > maxWidth {
+                    count = max(CTTypesetterSuggestClusterBreak(typesetter, start, Double(maxWidth)), 1)
+                    line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
+                }
+                let isLast = start + count >= length
+                lines.append(line)
+                // Spaces where a line wraps hang past the edge, as in the text field; the last line
+                // keeps them, so the background does not change size while typing.
+                width = max(width, isLast ? CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) : Self.visibleWidth(line))
+                start += count
+            }
         }
-        let width = lines.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0
-        let frame = CGRect(x: origin.x, y: origin.y, width: CGFloat(width).rounded(.up),
+        let frame = CGRect(x: origin.x, y: origin.y, width: width.rounded(.up),
                            height: lineHeight * CGFloat(lines.count))
         return TextLayout(lines: lines, frame: frame, ascent: ascent, lineHeight: lineHeight)
+    }
+
+    private static func visibleWidth(_ line: CTLine) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line))
     }
 
     private func drawLines(_ layout: TextLayout, color: CGColor, in ctx: CGContext) {

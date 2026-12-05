@@ -83,7 +83,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     init(original: CGImage, document: AnnotationDocument) {
         self.original = original
-        self.renderer = AnnotationRenderer(scale: document.scale)
+        self.renderer = AnnotationRenderer(scale: document.scale, imageSize: CGSize(width: original.width, height: original.height))
         self.model = EditorModel(shapes: document.shapes, crop: document.crop)
         super.init(frame: .zero)
         wantsLayer = true
@@ -211,7 +211,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     func load(original: CGImage, document: AnnotationDocument) {
         commitText()
         self.original = original
-        renderer = AnnotationRenderer(scale: document.scale)
+        renderer = AnnotationRenderer(scale: document.scale, imageSize: CGSize(width: original.width, height: original.height))
         model = EditorModel(shapes: document.shapes, crop: document.crop)
         boundsCache.removeAll()
         edgeColor = nil
@@ -1091,11 +1091,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         tv.isRichText = false
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
+        // Lines wrap where the renderer wraps them. The field grows with the text up to that width,
+        // so a click beside a short text still lands on the canvas and ends editing.
+        let wrap = renderer.textWrapWidth(a) ?? CGFloat.greatestFiniteMagnitude
         tv.isHorizontallyResizable = true
         tv.isVerticallyResizable = true
-        tv.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.setFrameSize(CGSize(width: min(tv.frame.width, wrap), height: tv.frame.height))
+        tv.maxSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = false
-        tv.textContainer?.containerSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
         tv.delegate = self
         // A turned text is edited turned, about its origin like the finished text.
         tv.frameRotation = CGFloat((a.rotation ?? 0) * 180 / .pi)
