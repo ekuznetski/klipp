@@ -53,7 +53,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         (.pen, "scribble.variable", "Pen (P)", "Hold still to straighten · Shift: 15° steps"),
         (.marker, "highlighter", "Marker (H)", "Translucent highlight · Hold still to straighten · Shift: 15° steps"),
         (.rectangle, "rectangle", "Rectangle (R)", "Shift: square · Option: from the centre"),
-        (.text, "textformat", "Text (T)", "Return finishes · Shift-Return: new line · Double-click edits"),
+        (.text, "textformat", "Text (T)", "Return or Esc finishes · Shift-Return: new line · Double-click edits"),
         (.counter, "1.circle", "Numbered Step (N)", "Click to place 1, 2, 3"),
         (.pixelate, "checkerboard.rectangle", "Hide (B)", "Shift: square · Option: from the centre"),
         (.spotlight, "flashlight.on.fill", "Spotlight (S)", "Dims everything outside the area · Shift: square"),

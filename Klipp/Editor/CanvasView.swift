@@ -757,7 +757,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             // Esc cancels: back to the crop as it was on entry, then leave crop mode.
             if model.crop != cropOnEntry { model.setCrop(cropOnEntry); changed() }
             onToolKey?(toolBeforeCrop)
-        case 53: if !model.selection.isEmpty { setSelection([]) } else { onClose?() }
+        case 53: escape(event)
         case 51, 117: deleteSelection()
         // Up and down with nothing selected step through the history: the next older or newer screenshot.
         case 125 where model.selection.isEmpty && event.modifierFlags.intersection([.command, .control, .option]).isEmpty:
@@ -786,6 +786,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     var onToolKey: ((Tool) -> Void)?
     var onStepHistory: ((Int) -> Void)?
+
+    /// Esc with nothing selected closes the editor only on a quick second press.
+    private var escapeToClose = DoublePress()
+
+    /// Esc drops the selection. With nothing selected it closes the editor only when pressed twice
+    /// within the double-click interval, so an Esc meant for a selection that is already gone does
+    /// not close the window. The Esc that dropped the selection or ended typing is not the first press.
+    private func escape(_ event: NSEvent) {
+        if !model.selection.isEmpty { setSelection([]); escapeToClose.reset(); return }
+        guard !event.isARepeat else { return }
+        if escapeToClose.press(at: event.timestamp, interval: NSEvent.doubleClickInterval) { onClose?() }
+    }
 
     @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); changed() }
     @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); changed() }
@@ -1116,7 +1128,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if NSEvent.modifierFlags.contains(.shift) { return false }
             commitText(); return true
         case #selector(NSResponder.cancelOperation(_:)):
-            commitText(cancel: true); return true
+            // Esc ends typing and keeps the text, like Return.
+            commitText(); return true
         default: return false
         }
     }
@@ -1130,9 +1143,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         editingBackground = rect
     }
 
-    /// Ends text editing. A new text is one undo step, or nothing if it ends empty or cancelled;
-    /// an existing text that ends empty is deleted, a cancelled edit changes nothing.
-    func commitText(cancel: Bool = false) {
+    /// Ends text editing. A new text is one undo step, or nothing if it ends empty; an existing
+    /// text that ends empty is deleted.
+    func commitText() {
         guard let tv = textEditor, let id = editingTextID else { return }
         textEditor = nil
         editingTextID = nil
@@ -1145,14 +1158,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if case .text(let o, _) = a.kind { a.kind = .text(origin: o, string: text) }
         }
         if model.isLive {
-            if cancel || isEmpty {
+            if isEmpty {
                 model.cancelLive()
             } else {
                 model.preview { shapes in if let i = shapes.firstIndex(where: { $0.id == id }) { setText(&shapes[i]) } }
                 model.endLive()
             }
-        } else if !cancel {
-            if isEmpty { model.delete(id) } else { model.update(id, setText) }
+        } else if isEmpty {
+            model.delete(id)
+        } else {
+            model.update(id, setText)
         }
         needsDisplay = true
         window?.makeFirstResponder(self)
