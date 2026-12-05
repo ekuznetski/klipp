@@ -356,8 +356,9 @@ public struct AnnotationRenderer: Sendable {
         // Straight sides meeting in a rounded tip (an arc tangent to both sides). The corner is moved
         // out so that the rounded end, not the hidden corner, lands on the tip the user dragged to;
         // the corner's angle depends on how far it moves, so a few steps settle it.
-        // The radius stays under half the base width, so the corner's distance converges.
-        let radius = min(4 * scale, half / 2)
+        // The radius stays under half the base width, so the corner's distance converges. 2.7 points
+        // keeps the tip sharp (the owner asked for 1.5 times sharper than the first 4 points).
+        let radius = min(4 / 1.5 * scale, half / 2)
         var extend: CGFloat = 0
         for _ in 0..<12 {
             let halfAngle = atan2(half, length + extend)
