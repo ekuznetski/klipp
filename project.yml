@@ -43,7 +43,7 @@ targets:
   KlippTests:
     type: bundle.unit-test
     platform: macOS
-    sources: [KlippTests]
+    sources: [KlippTests, Klipp/Editor/TextEditField.swift]
     dependencies:
       - target: KlippCore
     settings:

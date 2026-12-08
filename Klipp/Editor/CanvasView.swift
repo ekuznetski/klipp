@@ -1080,25 +1080,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     private func beginTextEdit(_ a: Annotation) {
-        guard case .text(let origin, let string) = a.kind else { return }
+        guard let tv = TextEditField.make(for: a, renderer: renderer) else { return }
         commitText()
         editingTextID = a.id
         select(a.id)
-        let tv = NSTextView(frame: CGRect(origin: origin, size: CGSize(width: max(200, renderer.bounds(a).width + 40),
-                                                                         height: renderer.bounds(a).height)))
-        tv.drawsBackground = false
-        tv.isRichText = false
-        tv.string = string
         editingBackground = renderer.bounds(a)
-        tv.textContainerInset = .zero
-        tv.textContainer?.lineFragmentPadding = 0
-        tv.isHorizontallyResizable = true
-        tv.isVerticallyResizable = true
-        tv.textContainer?.widthTracksTextView = false
-        style(tv, as: a)
-        // The field grows with the text up to the wrap width, so a click beside a short text still
-        // lands on the canvas and ends editing.
-        tv.setFrameSize(CGSize(width: min(tv.frame.width, tv.maxSize.width), height: tv.frame.height))
         tv.delegate = self
         // A turned text is edited turned, about its origin like the finished text.
         tv.frameRotation = CGFloat((a.rotation ?? 0) * 180 / .pi)
@@ -1109,33 +1095,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         invalidate([a.id])
     }
 
-    /// Font, colour, line height and wrap width of the field, from the text annotation `a`. Applies to
-    /// all the text already typed, so a size or colour picked while typing shows at once.
-    private func style(_ tv: NSTextView, as a: Annotation) {
-        let font = NSFont.systemFont(ofSize: renderer.fontSize(a), weight: .bold)
-        let ink = NSColor(cgColor: renderer.textInk(a).cgColor) ?? .white
-        // Same line height as the renderer, so lines do not shift when editing ends.
-        let line = renderer.textLayout(" ", origin: .zero, fontSize: renderer.fontSize(a)).frame.height
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = line
-        paragraph.maximumLineHeight = line
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
-        tv.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: tv.textStorage?.length ?? 0))
-        tv.font = font
-        tv.textColor = ink
-        tv.insertionPointColor = ink
-        tv.defaultParagraphStyle = paragraph
-        tv.typingAttributes = attributes
-        // Lines wrap where the renderer wraps them; the wrap width depends on the font size.
-        let wrap = renderer.textWrapWidth(a) ?? CGFloat.greatestFiniteMagnitude
-        tv.maxSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
-        tv.textContainer?.containerSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
-    }
-
     /// The text being typed took a new size or colour: restyle the field and refit its background.
     private func restyleEditingText() {
         guard let tv = textEditor, let a = editingText else { return }
-        style(tv, as: a)
+        TextEditField.style(tv, as: a, renderer: renderer)
         textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
     }
 
