@@ -13,6 +13,12 @@ public struct CaptureRecord: Equatable, Sendable {
 
     /// `source.json` beside the original: the app and window the screenshot was taken from.
     public var sourceURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("source.json") }
+    /// `stitch.json` beside the original of a stitched screenshot: how it was joined (`Stitch.Info`).
+    public var stitchURL: URL { originalURL.deletingLastPathComponent().appendingPathComponent("stitch.json") }
+    /// The screenshots a stitched one was joined from, as they looked when stitched.
+    public func partURL(_ index: Int) -> URL {
+        originalURL.deletingLastPathComponent().appendingPathComponent("part-\(index).png")
+    }
 }
 
 /// The app and window under the selection when the screenshot was taken.

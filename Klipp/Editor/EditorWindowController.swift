@@ -23,6 +23,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     /// What is open: a saved capture, or the in-memory latest capture when autosave is off.
     private var record: CaptureRecord?
+    /// How the open screenshot was stitched; nil for one that is not a stitch.
+    private var stitchInfo: Stitch.Info?
     /// Name of the capture open in the editor, so background cleanup never touches it.
     var openCaptureName: String? { record?.name }
     private var savedRevision = 0
@@ -82,6 +84,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             let scale = Self.scale(of: url)
             let data = (try? Data(contentsOf: annotations)) ?? CaptureStore.emptyAnnotations
             let document = (try? AnnotationDocument.decode(data, fallbackScale: scale)) ?? AnnotationDocument(scale: scale)
+            let stitchInfo = (try? Data(contentsOf: record.stitchURL)).flatMap { try? JSONDecoder().decode(Stitch.Info.self, from: $0) }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 guard editor.openGeneration == generation else { return }
@@ -96,6 +99,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 }
                 editor.record = record
                 editor.unsavedID = nil
+                editor.stitchInfo = stitchInfo
+                editor.toolbar?.show(stitchGap: stitchInfo?.gap)
                 editor.show(original: original, document: document, keepFocus: keepFocus)
                 editor.history?.select(record)
             } }
@@ -111,6 +116,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         pendingName = nil
         record = nil
         unsavedID = id
+        stitchInfo = nil
+        toolbar?.show(stitchGap: nil)
         let document = unsaved.flatMap { $0.id == id ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
         show(original: image, document: document, background: background)
         history?.select(nil)
@@ -286,6 +293,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
         toolbar.onCopyText = { [weak self] in self?.copyText(nil) }
         toolbar.onPin = { [weak self] in self?.pinOnTop(nil) }
+        toolbar.onStitchGap = { [weak self] gap in self?.regap(gap) }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
         toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
         let zoomPill = ZoomPill()
@@ -594,15 +602,27 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     private func stitch(_ records: [CaptureRecord], _ direction: Stitch.Direction, gap: Int) {
         let store = self.store
         saveQueue.async {
-            let images = records.compactMap { Self.loadImage($0.pngURL) }
-            let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+            let parts = records.compactMap { try? Data(contentsOf: $0.pngURL) }
+            let images = parts.compactMap(Self.image)
             guard images.count == records.count,
-                  let joined = Stitch.join(images, direction: direction, gap: gap, background: white) else {
+                  let joined = Stitch.join(images, direction: direction, gap: gap, background: Self.stitchBackground) else {
                 DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.toast("Could not join these screenshots") } }
                 return
             }
             let png = PNGJob.encode(joined, scale: Self.scale(of: records[0].pngURL))
-            let saved = Result { try store.save(png: png, original: png, date: Date()) }
+            let info = Stitch.Info(direction: direction, gap: gap,
+                                   lengths: images.map { direction == .vertical ? $0.height : $0.width })
+            let saved = Result {
+                let record = try store.save(png: png, original: png, date: Date())
+                // The parts as they looked, so the gap can change later even if they are edited or deleted.
+                do {
+                    for (i, part) in parts.enumerated() { try part.write(to: record.partURL(i), options: .atomic) }
+                    try JSONEncoder().encode(info).write(to: record.stitchURL, options: .atomic)
+                } catch {
+                    Log.editor.error("stitch parts not kept for \(record.name, privacy: .public): \(error.localizedDescription, privacy: .public); its gap cannot change")
+                }
+                return record
+            }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 switch saved {
@@ -615,6 +635,47 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                     editor.toast("Could not save the joined image")
                 }
             } }
+        }
+    }
+
+    nonisolated private static let stitchBackground = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+
+    /// Joins the open stitched screenshot again with `gap` from its kept parts; the annotations move
+    /// with their part. The gap is remembered for the next stitch.
+    private func regap(_ gap: Int) {
+        guard let record, let canvas, let info = stitchInfo, info.gap != gap else { return }
+        CaptureSettings.stitchGap = gap
+        leaveCurrent()
+        let renderer = canvas.renderer
+        let document = Stitch.regap(canvas.document, info: info, to: gap, bounds: renderer.bounds)
+        var updated = info
+        updated.gap = gap
+        saveQueue.async {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let images = info.lengths.indices.compactMap { Self.loadImage(record.partURL($0)) }
+            do {
+                guard images.count == info.lengths.count,
+                      let joined = Stitch.join(images, direction: info.direction, gap: gap, background: Self.stitchBackground),
+                      let flat = renderer.flatten(document.shapes, original: joined, crop: document.crop),
+                      let png = Self.png(flat, scale: CGFloat(document.scale)) else { throw CocoaError(.fileReadCorruptFile) }
+                try PNGJob.encode(joined, scale: CGFloat(document.scale)).write(to: record.originalURL, options: .atomic)
+                try document.encoded().write(to: record.annotationsURL, options: .atomic)
+                try png.write(to: record.pngURL, options: .atomic)
+                try JSONEncoder().encode(updated).write(to: record.stitchURL, options: .atomic)
+                Log.editor.notice("restitched \(record.name, privacy: .public) gap \(info.gap, privacy: .public) -> \(gap, privacy: .public) in \(elapsedMs(since: start), privacy: .public) ms")
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    let editor = EditorWindowController.shared
+                    editor.history?.refreshThumbnail(record)
+                    if editor.record?.name == record.name { editor.open(record, keepFocus: true) }
+                } }
+            } catch {
+                Log.editor.error("restitch failed \(record.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    let editor = EditorWindowController.shared
+                    editor.toast("Could not change the gap")
+                    editor.toolbar?.show(stitchGap: editor.stitchInfo?.gap)
+                } }
+            }
         }
     }
 
@@ -760,6 +821,11 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let rep = NSBitmapImageRep(cgImage: image)
         rep.size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         return rep.representation(using: .png, properties: [:])
+    }
+
+    nonisolated private static func image(_ data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
     }
 
     nonisolated private static func loadImage(_ url: URL) -> CGImage? {

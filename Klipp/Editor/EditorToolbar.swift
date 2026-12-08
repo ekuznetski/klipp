@@ -13,6 +13,11 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     var onPenStrength: ((Double) -> Void)?
     var onRedactMode: ((RedactMode) -> Void)?
     var onArrowStyle: ((ArrowStyle) -> Void)?
+    /// A gap picked for the open stitched screenshot.
+    var onStitchGap: ((Int) -> Void)?
+    private let stitchGap = NSSegmentedControl(labels: Stitch.gaps.map { $0 == 0 ? "None" : "\($0) px" },
+                                               trackingMode: .selectOne, target: nil, action: nil)
+    private let stitchGroup = NSStackView()
     private let arrowStyle = NSSegmentedControl()
     private static let arrowStyles: [(ArrowStyle, String)] = [(.classic, "Classic"), (.ink, "Ink: drawn by hand"), (.open, "Open head")]
     private let redact = NSSegmentedControl(labels: ["Pixelate", "Solid"], trackingMode: .selectOne, target: nil, action: nil)
@@ -121,6 +126,15 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         redact.target = self
         redact.action = #selector(redactChanged)
         redact.isHidden = true
+        stitchGap.target = self
+        stitchGap.action = #selector(stitchGapChanged)
+        stitchGap.toolTip = "Space between the stitched screenshots"
+        let gapLabel = NSTextField(labelWithString: "Gap")
+        gapLabel.font = .systemFont(ofSize: 11)
+        gapLabel.textColor = .secondaryLabelColor
+        stitchGroup.setViews([gapLabel, stitchGap], in: .leading)
+        stitchGroup.spacing = 6
+        stitchGroup.isHidden = true
 
         copyTextButton.target = self; copyTextButton.action = #selector(copyTextClicked)
         pinButton.target = self; pinButton.action = #selector(pinClicked)
@@ -161,7 +175,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         hint.lineBreakMode = .byTruncatingTail
         hint.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         hint.setContentHuggingPriority(.init(1), for: .horizontal)
-        let options = NSStackView(views: [penGroup, redact, arrowStyle, hint])
+        let options = NSStackView(views: [penGroup, redact, arrowStyle, hint, stitchGroup])
         options.spacing = 12
         options.edgeInsets = NSEdgeInsets(top: 2, left: 12, bottom: 6, right: 12)
         options.heightAnchor.constraint(equalToConstant: 34).isActive = true
@@ -514,6 +528,15 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         onTool?(tool)
     }
 
+    /// Shows the gap picker for a stitched screenshot with its current gap; nil hides it.
+    func show(stitchGap gap: Int?) {
+        stitchGroup.isHidden = gap == nil
+        if let gap { stitchGap.selectedSegment = Stitch.gaps.firstIndex(of: gap) ?? -1 }
+    }
+    @objc private func stitchGapChanged() {
+        guard Stitch.gaps.indices.contains(stitchGap.selectedSegment) else { return }
+        onStitchGap?(Stitch.gaps[stitchGap.selectedSegment])
+    }
     @objc private func sizeChanged() { onSize?(SizeLevel.allCases[sizes.selectedSegment]) }
     @objc private func penStyleChanged() {
         let style = PenStyle.allCases[penStyle.selectedSegment]

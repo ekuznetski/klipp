@@ -1,8 +1,56 @@
 import CoreGraphics
+import Foundation
 
 /// Joins several screenshots into one image, for chats that take a single attachment.
 public enum Stitch {
-    public enum Direction: Sendable { case vertical, horizontal }
+    public enum Direction: String, Codable, Sendable { case vertical, horizontal }
+
+    /// What a stitched screenshot was joined from (`stitch.json` beside it, the parts as
+    /// `part-N.png`), so its gap can change later.
+    public struct Info: Codable, Equatable, Sendable {
+        public var direction: Direction
+        public var gap: Int
+        /// Pixel length of each part along the direction, in order.
+        public var lengths: [Int]
+        public init(direction: Direction, gap: Int, lengths: [Int]) {
+            (self.direction, self.gap, self.lengths) = (direction, gap, lengths)
+        }
+
+        /// Where each part starts along the direction, from the top or the left edge.
+        public func starts(gap: Int) -> [Int] {
+            var at = 0
+            return lengths.map { length in defer { at += length + gap }; return at }
+        }
+    }
+
+    /// The annotations after the gap changes from `info.gap` to `gap`. Each shape moves with the part
+    /// its centre is on (a gap belongs to the part above or left of it), and so does each crop edge,
+    /// so a note on the third screenshot stays on the third screenshot.
+    public static func regap(_ document: AnnotationDocument, info: Info, to gap: Int,
+                             bounds: (Annotation) -> CGRect) -> AnnotationDocument {
+        let starts = info.starts(gap: info.gap)
+        let step = CGFloat(gap - info.gap)
+        let vertical = info.direction == .vertical
+        func shift(at along: CGFloat) -> CGFloat {
+            let part = starts.lastIndex { CGFloat($0) <= along } ?? 0
+            return CGFloat(part) * step
+        }
+        var moved = document
+        moved.shapes = document.shapes.map { shape in
+            let b = bounds(shape)
+            let d = shift(at: vertical ? b.midY : b.midX)
+            return shape.moved(by: vertical ? CGVector(dx: 0, dy: d) : CGVector(dx: d, dy: 0))
+        }
+        if let crop = document.crop {
+            let (lo, hi) = vertical ? (crop.minY, crop.maxY) : (crop.minX, crop.maxX)
+            // The far edge sits just past its part: measured a hair inside so it moves with that part.
+            let (newLo, newHi) = (lo + shift(at: lo), hi + shift(at: hi - 0.5))
+            moved.crop = vertical
+                ? CGRect(x: crop.minX, y: newLo, width: crop.width, height: newHi - newLo)
+                : CGRect(x: newLo, y: crop.minY, width: newHi - newLo, height: crop.height)
+        }
+        return moved
+    }
 
     /// Gaps between the screenshots offered in the menu, in pixels, and the one used until another
     /// is picked.

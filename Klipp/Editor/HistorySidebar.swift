@@ -239,19 +239,9 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         if several {
             // Oldest first, as the steps happened.
             let ordered = targets.sorted { $0.date < $1.date }
-            // Each direction offers the gap; the last one picked is checked and used next time.
+            // Joins at once with the last gap used; the editor's toolbar changes it afterwards.
             for (title, direction) in [("Stitch Top to Bottom", Stitch.Direction.vertical), ("Stitch Side by Side", .horizontal)] {
-                let gaps = NSMenu()
-                for gap in Stitch.gaps {
-                    let item = add(gap == 0 ? "No Gap" : "\(gap) px Gap", to: gaps) { [weak self] in
-                        CaptureSettings.stitchGap = gap
-                        self?.onStitch?(ordered, direction, gap)
-                    }
-                    item.state = gap == CaptureSettings.stitchGap ? .on : .off
-                }
-                let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                parent.submenu = gaps
-                menu.addItem(parent)
+                add(title) { [weak self] in self?.onStitch?(ordered, direction, CaptureSettings.stitchGap) }
             }
             if ordered.count == 2 { add("Compare") { [weak self] in self?.onCompare?(ordered[0], ordered[1]) } }
         }
