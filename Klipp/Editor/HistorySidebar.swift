@@ -7,7 +7,7 @@ import QuickLookUI
 /// drag or delete together; the right-click menu has the rest. Delete moves to the Trash.
 /// Thumbnails are decoded off the main thread at strip size and cached.
 @MainActor
-final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSSearchFieldDelegate {
+final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((CaptureRecord) -> Void)?
     var onDelete: (([CaptureRecord]) -> Void)?
     var onCopy: (([CaptureRecord]) -> Void)?
@@ -16,11 +16,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     var onCompare: ((CaptureRecord, CaptureRecord) -> Void)?
 
     private let table = DeletableTable()
-    /// Finds screenshots by the text on them, their captions and the app or window they came from.
-    private let search = NSSearchField()
     private var allRecords: [CaptureRecord] = []
-    /// What each screenshot can be found by, read from disk once per screenshot.
-    private var searchable: [String: String] = [:]
     private enum Row { case header(String), capture(CaptureRecord) }
     private var rows: [Row] = []
     private var records: [CaptureRecord] { rows.compactMap { if case .capture(let r) = $0 { r } else { nil } } }
@@ -56,34 +52,18 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         menu.delegate = self
         table.menu = menu
         wantsLayer = true
-        layer?.backgroundColor = NSColor(white: 0.10, alpha: 1).cgColor  // the search area matches the list
+        layer?.backgroundColor = NSColor(white: 0.10, alpha: 1).cgColor  // the strip under the traffic lights matches the list
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
-        search.placeholderString = "Search text, app"
-        search.controlSize = .regular
-        search.delegate = self
-        search.sendsSearchStringImmediately = true
-        search.target = self
-        search.action = #selector(searchChanged)
-        search.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(search)
         NSLayoutConstraint.activate([
-            search.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            // Below the window's traffic lights, which sit over the sidebar.
-            search.topAnchor.constraint(equalTo: topAnchor, constant: 38),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor), scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            // Below the window's traffic lights, which sit over the sidebar.
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 38), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        TextIndex.shared.onIndexed = { [weak self] name in
-            guard let self else { return }
-            self.searchable[name] = nil
-            if !self.query.isEmpty { self.rebuildRows() }
-        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -120,46 +100,18 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         rows.firstIndex { if case .capture(let r) = $0 { r.name == name } else { false } }
     }
 
-    private var query: String { search.stringValue.trimmingCharacters(in: .whitespaces) }
-
-    /// Cmd+F: type to find a screenshot.
-    func focusSearch() { window?.makeFirstResponder(search) }
-
-    @objc private func searchChanged() { rebuildRows() }
-
-    /// Esc in the field clears it and gives the keyboard back to the list.
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-        search.stringValue = ""
-        rebuildRows()
-        window?.makeFirstResponder(table)
-        return true
-    }
-
-    private func searchableText(of record: CaptureRecord) -> String {
-        if let cached = searchable[record.name] { return cached }
-        let recognized = (try? Data(contentsOf: record.textURL)).map { String(decoding: $0, as: UTF8.self) }
-        let document = (try? Data(contentsOf: record.annotationsURL)).flatMap { try? AnnotationDocument.decode($0, fallbackScale: 2) }
-        let text = HistorySearch.searchableText(recognized: recognized, document: document, source: CaptureStore.source(of: record))
-        searchable[record.name] = text
-        return text
-    }
-
-    /// Re-reads the folder; screenshots without recognised text yet are read in the background.
+    /// Re-reads the folder.
     func reload() {
         allRecords = CaptureStore(folder: CaptureSettings.folder).list()
-        searchable = [:]
         rebuildRows()
-        TextIndex.shared.backfill(allRecords)
     }
 
-    /// Captures matching the search, grouped under Today, Yesterday or the date.
+    /// Captures grouped under Today, Yesterday or the date.
     private func rebuildRows() {
         let selected = selectedRecords.map(\.name)
-        let q = query
         let calendar = Calendar.current
         var built: [Row] = []
-        let shown = allRecords.filter { q.isEmpty || HistorySearch.matches(q, in: searchableText(of: $0)) }
+        let shown = allRecords
         let now = Date()
         let headers = HistoryGrouping.headers(for: shown.map(\.date), now: now, calendar: calendar)
         for (r, section) in zip(shown, headers) {
@@ -193,7 +145,6 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     func refreshThumbnail(_ record: CaptureRecord) {
         thumbnails.removeObject(forKey: record.name as NSString)
-        searchable[record.name] = nil  // captions may have changed
         if let i = row(of: record.name) {
             table.reloadData(forRowIndexes: [i], columnIndexes: [0])
         }
@@ -374,7 +325,7 @@ private final class ThumbnailCell: NSView {
         source.cell?.truncatesLastVisibleLine = true
         source.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for v in [thumb, time, source] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
-        // One left edge for the image, the captions, the day header and the search field.
+        // One left edge for the image, the captions, and the day header.
         NSLayoutConstraint.activate([
             thumb.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),

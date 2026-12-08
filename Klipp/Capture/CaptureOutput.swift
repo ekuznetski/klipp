@@ -62,7 +62,6 @@ final class CaptureOutput {
                 Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date, source: source) }
             }
             let saveMs = elapsedMs(since: tSave)
-            if case .success(let record) = result { TextIndex.shared.index(record) }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
                 guard output.generation == gen else { return }

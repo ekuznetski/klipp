@@ -431,7 +431,6 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     @objc func zoomOut(_ sender: Any?) { setMagnification((scrollView?.magnification ?? 1) * 0.8) }
     @objc func zoomToActualSize(_ sender: Any?) { setMagnification(1) }
     @objc func zoomToFit(_ sender: Any?) { fit(animated: true) }
-    @objc func findScreenshot(_ sender: Any?) { history?.focusSearch() }
     @objc func saveDocument(_ sender: Any?) { saveUnsaved() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -609,7 +608,6 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 switch saved {
                 case .success(let record):
                     Log.editor.notice("stitched \(records.count, privacy: .public) into \(record.name, privacy: .public) \(joined.width, privacy: .public)x\(joined.height, privacy: .public)")
-                    TextIndex.shared.index(record)
                     editor.historyChanged()
                     editor.open(record)
                 case .failure(let error):
