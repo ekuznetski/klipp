@@ -43,7 +43,7 @@ final class TextIndex: @unchecked Sendable {
             let text = try TextRecognizer.recognize(image)
             // Written even when empty, so a screenshot without text is not read again.
             try Data(text.utf8).write(to: record.textURL, options: .atomic)
-            Log.store.info("text index: \(record.name, privacy: .public) \(text.count, privacy: .public) chars in \(elapsedMs(since: start), privacy: .public) ms")
+            Log.store.notice("text index: \(record.name, privacy: .public) \(text.count, privacy: .public) chars in \(elapsedMs(since: start), privacy: .public) ms")
             let name = record.name
             DispatchQueue.main.async { MainActor.assumeIsolated { TextIndex.shared.onIndexed?(name) } }
         } catch {

@@ -1,4 +1,5 @@
 import AppKit
+import KlippCore
 import Metal
 import QuartzCore
 
@@ -136,10 +137,16 @@ final class LoupeGlassRenderer {
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        let committed = DispatchTime.now().uptimeNanoseconds
         buffer.commit()
         // One triangle into a 240 px square: the wait keeps the rim in the same transaction as the
         // loupe move, the pointer and the guides.
         buffer.waitUntilCompleted()
+        // The wait blocks the main thread: a busy GPU shows up here as a stalled overlay.
+        let waited = elapsedMs(since: committed)
+        if waited >= Int(CaptureTrace.stallMs) {
+            Log.capture.notice("loupe GPU wait \(waited, privacy: .public) ms")
+        }
         // Fresh pixels for every frame: an image the render server may still be reading is never
         // written again.
         let bytesPerRow = target.width * 4

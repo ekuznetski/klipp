@@ -21,6 +21,7 @@ final class CaptureOutput {
 
     func deliver(_ image: CGImage, scale: CGFloat, source: CaptureSource? = nil) {
         Log.clipboard.notice("deliver \(image.width, privacy: .public)x\(image.height, privacy: .public) autosave=\(CaptureSettings.autosave, privacy: .public) editorAfter=\(CaptureSettings.openEditorAfterCapture, privacy: .public)")
+        let t0 = DispatchTime.now().uptimeNanoseconds
         generation += 1
         let gen = generation
         let job = PNGJob(image: image, scale: scale)
@@ -33,6 +34,7 @@ final class CaptureOutput {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([item])
         Clipboard.markOwned()
+        let tPasteboard = elapsedMs(since: t0)
 
         if CaptureSettings.openEditorAfterCapture {
             EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen)
@@ -45,6 +47,8 @@ final class CaptureOutput {
                                  onOpen: { EditorWindowController.shared.openLatest() },
                                  fileURL: { [weak self] in self?.dragURL() })
         }
+        // Cumulative ms since deliver began: PNG job queued and clipboard promise, editor or preview shown.
+        Log.clipboard.notice("deliver steps pasteboard=\(tPasteboard, privacy: .public) shown=\(elapsedMs(since: t0), privacy: .public) ms")
 
         let store = CaptureSettings.autosave ? CaptureStore(folder: CaptureSettings.folder) : nil
         let date = Date()
@@ -52,9 +56,12 @@ final class CaptureOutput {
         // Swift concurrency's cooperative threads.
         DispatchQueue.global(qos: .userInitiated).async {
             let (own, png) = job.wait()
+            let tEncoded = elapsedMs(since: t0)
+            let tSave = DispatchTime.now().uptimeNanoseconds
             let result: Result<CaptureRecord, Error>? = store.map { s in
                 Result { try s.save(png: png, original: PNGJob.encode(own, scale: scale), date: date, source: source) }
             }
+            let saveMs = elapsedMs(since: tSave)
             if case .success(let record) = result { TextIndex.shared.index(record) }
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
@@ -63,7 +70,7 @@ final class CaptureOutput {
                 output.latest?.image = own
                 switch result {
                 case .success(let record):
-                    Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes")
+                    Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes; encoded at +\(tEncoded, privacy: .public) save=\(saveMs, privacy: .public) on main at +\(elapsedMs(since: t0), privacy: .public) ms after deliver")
                     output.latest?.record = record
                     EditorWindowController.shared.captureSaved(id: gen, as: record)
                     HistoryCleaner.run()
@@ -114,7 +121,7 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
             let finished = AnnotationRenderer(scale: Double(scale)).flatten([], original: own) ?? own
             let start = DispatchTime.now().uptimeNanoseconds
             let png = Self.encode(finished, scale: scale)
-            Log.clipboard.info("png encoded \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
+            Log.clipboard.notice("png encoded \(png.count, privacy: .public) bytes in \(elapsedMs(since: start), privacy: .public) ms")
             condition.lock()
             result = (own, png)
             condition.broadcast()

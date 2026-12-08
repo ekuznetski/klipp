@@ -59,6 +59,8 @@ final class CaptureOverlayView: NSView {
     private let dimMode = CaptureSettings.dimMode
     private let onFinish: (CGRect?) -> Void
     private(set) var image: CGImage?
+    /// The capture's timing, shared by the overlays of all screens.
+    var trace: CaptureTrace?
 
     private let frozenLayer = CALayer()
     private let dimLayer = CAShapeLayer()
@@ -213,10 +215,11 @@ final class CaptureOverlayView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let p = point(event)
         hoveredWindow = dragStart == nil ? windows.first { $0.contains(p) } : nil
-        refresh(cursor: p)
+        trace?.record(event, steps: refresh(cursor: p))
     }
 
     override func mouseDown(with event: NSEvent) {
+        trace?.mouseDown()
         dragStart = point(event)
         selection = .null
     }
@@ -228,10 +231,11 @@ final class CaptureOverlayView: NSView {
             selection = CaptureGeometry.dragRect(from: start, to: p, bounds: bounds)
             hoveredWindow = nil
         }
-        refresh(cursor: p)
+        trace?.record(event, steps: refresh(cursor: p))
     }
 
     override func mouseUp(with event: NSEvent) {
+        trace?.mouseUp()
         defer { dragStart = nil }
         // The release point can differ from the last drag event: rebuild the rect from it.
         if let start = dragStart, !selection.isNull {
@@ -252,13 +256,26 @@ final class CaptureOverlayView: NSView {
 
     private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
 
-    private func refresh(cursor: CGPoint) {
+    @discardableResult
+    private func refresh(cursor: CGPoint) -> CaptureTrace.Steps {
+        var steps = CaptureTrace.Steps()
+        var t = DispatchTime.now().uptimeNanoseconds
+        let lap = { () -> Double in
+            let now = DispatchTime.now().uptimeNanoseconds
+            defer { t = now }
+            return Double(now - t) / 1_000_000
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         updateDim()
+        steps.dimMs = lap()
         updateGuides(at: cursor)
+        steps.guidesMs = lap()
         updateLoupe(at: cursor)
+        steps.loupeMs = lap()
         CATransaction.commit()
+        steps.commitMs = lap()
+        return steps
     }
 
     private func updateDim() {

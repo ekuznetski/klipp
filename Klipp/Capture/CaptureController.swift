@@ -19,6 +19,7 @@ final class CaptureController {
     private var cursorHidden = false
     private var startedAt: UInt64 = 0
     private var lastStartAt: UInt64?
+    private var trace: CaptureTrace?
 
     /// The app's one controller, for "Recapture Same Area" from the history.
     private(set) static weak var shared: CaptureController?
@@ -73,6 +74,9 @@ final class CaptureController {
         let tWindowList = elapsedMs(since: t0)
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         windowSources = [:]
+        let trace = CaptureTrace(startedAt: t0)
+        self.trace = trace
+        trace.startWatchdog()
         for screen in NSScreen.screens {
             guard let id = screen.displayID else { continue }
             let local = onScreen
@@ -83,6 +87,7 @@ final class CaptureController {
             let window = CaptureOverlayWindow(screen: screen, windows: local.map(\.0)) { [weak self] rect in
                 self?.finish(display: id, selection: rect)
             }
+            window.overlay.trace = trace
             overlays[id] = window
             window.orderFrontRegardless()
         }
@@ -163,7 +168,10 @@ final class CaptureController {
                                                imageSize: CGSize(width: image.width, height: image.height))
         let scale = CGFloat(image.width) / window.overlay.bounds.width
         let area = Self.globalRect(selection, on: window.frame)
+        let tClose = DispatchTime.now().uptimeNanoseconds
         close(captured: true)
+        let closeMs = elapsedMs(since: tClose)
+        let tCrop = DispatchTime.now().uptimeNanoseconds
         guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else {
             Log.capture.error("empty crop selection=\(String(describing: selection), privacy: .public) pixels=\(String(describing: pixels), privacy: .public)")
             return
@@ -172,13 +180,16 @@ final class CaptureController {
         let middle = CGPoint(x: selection.midX, y: selection.midY)
         var source = windowSources[id]?.first { $0.0.contains(middle) }?.1 ?? CaptureSource(app: "")
         source.area = area
-        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source.app, privacy: .public)")
+        let cropMs = elapsedMs(since: tCrop)
+        Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source.app, privacy: .public); close=\(closeMs, privacy: .public) crop=\(cropMs, privacy: .public) ms")
         CaptureOutput.shared.deliver(cropped, scale: scale, source: source)
     }
 
     /// `captured`: a selection was taken (not cancelled), so the editor may open for it.
     /// `restoreFocus`: false when the close comes from another app being activated.
     private func close(captured: Bool = false, restoreFocus: Bool = true) {
+        trace?.end(captured ? "captured" : "cancelled")
+        trace = nil
         session += 1
         PreviewPanel.shared.captureActive = false
         // close(), not orderOut(): AppKit keeps ordered-out windows in its window list, and each
