@@ -730,6 +730,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if let redactMode { a = a.with(redactMode: redactMode) }
         }
         invalidate(before.map { Optional($0.id) }, extra: before)
+        if let id = editingTextID, model.selection.contains(id) { restyleEditingText() }
         changed()
     }
 
@@ -1083,35 +1084,21 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         commitText()
         editingTextID = a.id
         select(a.id)
-        let font = NSFont.systemFont(ofSize: renderer.fontSize(a), weight: .bold)
         let tv = NSTextView(frame: CGRect(origin: origin, size: CGSize(width: max(200, renderer.bounds(a).width + 40),
                                                                          height: renderer.bounds(a).height)))
-        tv.font = font
-        let ink = NSColor(cgColor: renderer.textInk(a).cgColor) ?? .white
-        tv.textColor = ink
-        tv.insertionPointColor = ink
         tv.drawsBackground = false
-        // Same line height as the renderer, so lines do not shift when editing ends.
-        let line = renderer.textLayout(" ", origin: .zero, fontSize: renderer.fontSize(a)).frame.height
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = line
-        paragraph.maximumLineHeight = line
-        tv.defaultParagraphStyle = paragraph
-        tv.typingAttributes = [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
+        tv.isRichText = false
         tv.string = string
         editingBackground = renderer.bounds(a)
-        tv.isRichText = false
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
-        // Lines wrap where the renderer wraps them. The field grows with the text up to that width,
-        // so a click beside a short text still lands on the canvas and ends editing.
-        let wrap = renderer.textWrapWidth(a) ?? CGFloat.greatestFiniteMagnitude
         tv.isHorizontallyResizable = true
         tv.isVerticallyResizable = true
-        tv.setFrameSize(CGSize(width: min(tv.frame.width, wrap), height: tv.frame.height))
-        tv.maxSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = false
-        tv.textContainer?.containerSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
+        style(tv, as: a)
+        // The field grows with the text up to the wrap width, so a click beside a short text still
+        // lands on the canvas and ends editing.
+        tv.setFrameSize(CGSize(width: min(tv.frame.width, tv.maxSize.width), height: tv.frame.height))
         tv.delegate = self
         // A turned text is edited turned, about its origin like the finished text.
         tv.frameRotation = CGFloat((a.rotation ?? 0) * 180 / .pi)
@@ -1122,7 +1109,44 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         invalidate([a.id])
     }
 
+    /// Font, colour, line height and wrap width of the field, from the text annotation `a`. Applies to
+    /// all the text already typed, so a size or colour picked while typing shows at once.
+    private func style(_ tv: NSTextView, as a: Annotation) {
+        let font = NSFont.systemFont(ofSize: renderer.fontSize(a), weight: .bold)
+        let ink = NSColor(cgColor: renderer.textInk(a).cgColor) ?? .white
+        // Same line height as the renderer, so lines do not shift when editing ends.
+        let line = renderer.textLayout(" ", origin: .zero, fontSize: renderer.fontSize(a)).frame.height
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = line
+        paragraph.maximumLineHeight = line
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
+        tv.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: tv.textStorage?.length ?? 0))
+        tv.font = font
+        tv.textColor = ink
+        tv.insertionPointColor = ink
+        tv.defaultParagraphStyle = paragraph
+        tv.typingAttributes = attributes
+        // Lines wrap where the renderer wraps them; the wrap width depends on the font size.
+        let wrap = renderer.textWrapWidth(a) ?? CGFloat.greatestFiniteMagnitude
+        tv.maxSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = CGSize(width: wrap, height: CGFloat.greatestFiniteMagnitude)
+    }
+
+    /// The text being typed took a new size or colour: restyle the field and refit its background.
+    private func restyleEditingText() {
+        guard let tv = textEditor, let a = editingText else { return }
+        style(tv, as: a)
+        textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
+    }
+
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // Ctrl+A selects all the text, like Cmd+A (as Ctrl+C copies like Cmd+C); macOS would only
+        // move the caret to the start of the paragraph.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 0,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control {
+            textView.selectAll(nil)
+            return true
+        }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             if NSEvent.modifierFlags.contains(.shift) { return false }
