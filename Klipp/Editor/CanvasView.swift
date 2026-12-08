@@ -37,6 +37,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private(set) var toolBeforeEyedropper: Tool = .arrow
     /// Picked colour, already the current colour; the window copies its HEX and restores the tool.
     var onPickColor: ((RGBA) -> Void)?
+    /// A short message for the user, shown as a toast.
+    var onNotice: ((String) -> Void)?
     private var hoverPoint: CGPoint?
     private var sampleRect = CGRect.null
     var color: RGBA = RGBA.palette[0]
@@ -127,7 +129,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         guard !isLayingOut else { return }
         isLayingOut = true
         defer { isLayingOut = false }
-        let canvas = renderer.canvasRect(imageSize: imageRect.size, shapes: model.shapes, bounds: cachedBounds)
+        // A text being typed counts with what is typed so far, so its background is inside the canvas
+        // (and drawn) from the first letter, not only once typing ends.
+        let editing = editingText
+        let shapes = editing.map { e in model.shapes.map { $0.id == e.id ? e : $0 } } ?? model.shapes
+        let canvas = renderer.canvasRect(imageSize: imageRect.size, shapes: shapes, bounds: cachedBounds)
         let clip = canvasRect.isNull ? nil : enclosingScrollView?.contentView
         let margin = Self.workMargin * renderer.scale
         var work = canvas.insetBy(dx: -margin, dy: -margin)
@@ -472,6 +478,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let kind: Annotation.Kind
         switch tool {
         case .select, .crop, .eyedropper: return
+        case _ where !renderer.canvasLimit(imageSize: imageRect.size).contains(p):
+            // The finished image grows only this far: a shape started past it would be cut off.
+            onNotice?("Too far from the screenshot: the image can only grow this far")
+            return
         case .arrow: kind = .arrow(from: p, to: p)
         case .pen: kind = .pen(points: [p], style: penStyle, strength: penStrength,
                                penVersion: AnnotationDocument.currentPenVersion)
@@ -1090,6 +1100,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         tv.frameRotation = CGFloat((a.rotation ?? 0) * 180 / .pi)
         addSubview(tv)
         textEditor = tv
+        layoutCanvas()
         window?.makeFirstResponder(tv)
         tv.selectAll(nil)
         invalidate([a.id])
@@ -1123,6 +1134,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     func textDidChange(_ notification: Notification) {
         textEditor?.sizeToFit()
+        layoutCanvas()
         // Redraw the background under the field: it follows the text as it grows or shrinks.
         guard let a = editingText else { return }
         let rect = renderer.bounds(a)

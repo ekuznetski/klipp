@@ -263,6 +263,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         // clipboard, and the tool used before comes back.
         // Entering crop mode shows the whole image; leaving it shows only the crop. Refit either way.
         canvas.onCropModeChange = { [weak self] _ in self?.fit(animated: true) }
+        canvas.onNotice = { [weak self] message in self?.toast(message) }
         canvas.onPickColor = { [weak canvas, weak toolbar] c in
             guard let canvas else { return }
             toolbar?.setCustom(c)
