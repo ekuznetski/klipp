@@ -132,7 +132,8 @@ final class CaptureController {
                     return
                 }
                 let arrived = DispatchTime.now().uptimeNanoseconds
-                let steps = window.overlay.setFrozen(image)
+                let show = { window.overlay.setFrozen(image) }
+                let steps = self.trace.map { $0.measure("frame\(id)", show) } ?? show()
                 Log.capture.notice("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms, shown with loupe in \(elapsedMs(since: arrived), privacy: .public) ms (\(steps, privacy: .public))")
                 if let (pid, rect) = self.pendingFinish, pid == id {
                     self.pendingFinish = nil

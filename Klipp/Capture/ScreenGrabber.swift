@@ -87,16 +87,19 @@ final class ScreenGrabber {
                 config.showsCursor = false
                 config.captureResolution = .best
                 let id = display.displayID
-                Task {
+                // Off the main actor: whatever ScreenCaptureKit does when the frame comes back must not
+                // hold up the overlay, which is already on screen and following the pointer.
+                Task.detached(priority: .userInteractive) {
+                    let result: Result<CGImage, Error>
+                    // The wait inside ScreenCaptureKit, apart from Klipp's own work before and after it.
+                    let call = DispatchTime.now().uptimeNanoseconds
                     do {
-                        // The wait inside ScreenCaptureKit, apart from Klipp's own work before and after it.
-                        let call = DispatchTime.now().uptimeNanoseconds
-                        let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                        result = .success(try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config))
                         Log.capture.notice("screencapturekit display=\(id, privacy: .public) wait=\(elapsedMs(since: call), privacy: .public) ms, called \(elapsedMs(since: asked) - elapsedMs(since: call), privacy: .public) ms after the grab was asked")
-                        deliver(id, .success(frame))
                     } catch {
-                        deliver(id, .failure(error))
+                        result = .failure(error)
                     }
+                    await MainActor.run { deliver(id, result) }
                 }
             }
         }
