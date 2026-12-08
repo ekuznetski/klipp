@@ -8,6 +8,12 @@ final class PinWindow: NSPanel {
     /// Open pins; a closed pin removes itself.
     private static var open: [PinWindow] = []
 
+    /// Pins on screen now. Captures show them, unlike Klipp's other windows: a pinned shot dragged
+    /// beside live content is a way to put two screenshots side by side.
+    static var onScreenIDs: Set<CGWindowID> {
+        Set(open.filter(\.isOnActiveSpace).filter(\.isVisible).map { CGWindowID($0.windowNumber) })
+    }
+
     private let image: CGImage
     private let scale: CGFloat
     private lazy var closeButton = CornerButton(symbol: "xmark.circle.fill", label: "Close", tooltip: "Close (Esc)",

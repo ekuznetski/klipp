@@ -232,7 +232,7 @@ final class CaptureController {
     }
 
     /// The whole display under the pointer, without the overlay: to the clipboard, history and preview
-    /// like any capture. Klipp's own windows (preview, pins, editor) are left out by the grabber.
+    /// like any capture. Klipp's own windows (preview, editor) are left out by the grabber; pins show.
     func captureFullScreen() {
         guard !isCapturing, !grabbingDisplay, !askingPermission else {
             Log.capture.notice("full screen ignored grabbing=\(self.grabbingDisplay, privacy: .public) capturing=\(self.isCapturing, privacy: .public)")

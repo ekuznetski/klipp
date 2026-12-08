@@ -3,8 +3,8 @@ import KlippCore
 @preconcurrency import ScreenCaptureKit
 
 /// Grabs full-resolution frames of every display, excluding Klipp's own windows so the overlay that
-/// is already on screen never ends up in the picture. Shareable content is cached because fetching
-/// it costs ~30 ms; it is refreshed when the display setup changes.
+/// is already on screen never ends up in the picture; pins are the exception and show. Shareable
+/// content is cached because fetching it costs ~30 ms; it is refreshed when the display setup changes.
 @MainActor
 final class ScreenGrabber {
     private var content: SCShareableContent?
@@ -63,14 +63,22 @@ final class ScreenGrabber {
                 content = try? await Self.fetch()
                 Log.capture.notice("cached content lacked Klipp, fetched with the overlay on screen in \(elapsedMs(since: fetchStart), privacy: .public) ms")
             }
+            // Pins stay in the frame; a pin opened after the last fetch is not listed yet.
+            let pins = PinWindow.onScreenIDs
+            if let cached = content, !pins.isSubset(of: Set(cached.windows.map(\.windowID))) {
+                let fetchStart = DispatchTime.now().uptimeNanoseconds
+                content = try? await Self.fetch()
+                Log.capture.notice("cached content lacked a pin, fetched in \(elapsedMs(since: fetchStart), privacy: .public) ms")
+            }
             guard let content else {
                 displays.forEach { deliver($0, .failure(CocoaError(.featureUnsupported))) }
                 return
             }
+            let keep = content.windows.filter { pins.contains($0.windowID) }
             let me = content.applications.filter { $0.processID == pid }
             if me.isEmpty { Log.capture.error("Klipp not in shareable content: the overlay may appear in the frame") }
             for display in content.displays where displays.contains(display.displayID) {
-                let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+                let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: keep)
                 let config = SCStreamConfiguration()
                 let scale = CGFloat(filter.pointPixelScale)
                 config.width = Int((filter.contentRect.width * scale).rounded())
