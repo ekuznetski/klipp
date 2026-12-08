@@ -41,6 +41,7 @@ final class ScreenGrabber {
     /// every requested display (a display was just connected).
     func grabAll(_ displays: Set<CGDirectDisplayID>,
                  _ deliver: @escaping @MainActor (CGDirectDisplayID, Result<CGImage, Error>) -> Void) {
+        let asked = DispatchTime.now().uptimeNanoseconds
         Task {
             await refreshTask?.value
             if content.map({ !displays.isSubset(of: Set($0.displays.map(\.displayID))) }) ?? true {
@@ -88,7 +89,11 @@ final class ScreenGrabber {
                 let id = display.displayID
                 Task {
                     do {
-                        deliver(id, .success(try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)))
+                        // The wait inside ScreenCaptureKit, apart from Klipp's own work before and after it.
+                        let call = DispatchTime.now().uptimeNanoseconds
+                        let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                        Log.capture.notice("screencapturekit display=\(id, privacy: .public) wait=\(elapsedMs(since: call), privacy: .public) ms, called \(elapsedMs(since: asked) - elapsedMs(since: call), privacy: .public) ms after the grab was asked")
+                        deliver(id, .success(frame))
                     } catch {
                         deliver(id, .failure(error))
                     }

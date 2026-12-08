@@ -132,8 +132,8 @@ final class CaptureController {
                     return
                 }
                 let arrived = DispatchTime.now().uptimeNanoseconds
-                window.overlay.setFrozen(image)
-                Log.capture.notice("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms, shown with loupe in \(elapsedMs(since: arrived), privacy: .public) ms")
+                let steps = window.overlay.setFrozen(image)
+                Log.capture.notice("frame display=\(id, privacy: .public) \(image.width, privacy: .public)x\(image.height, privacy: .public) after \(elapsedMs(since: self.startedAt), privacy: .public) ms, shown with loupe in \(elapsedMs(since: arrived), privacy: .public) ms (\(steps, privacy: .public))")
                 if let (pid, rect) = self.pendingFinish, pid == id {
                     self.pendingFinish = nil
                     self.finish(display: id, selection: rect)

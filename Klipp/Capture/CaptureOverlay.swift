@@ -178,15 +178,26 @@ final class CaptureOverlayView: NSView {
         loupe?.releaseFrame()
     }
 
-    func setFrozen(_ image: CGImage) {
+    /// Returns the ms spent on each part, for the frame log line.
+    @discardableResult
+    func setFrozen(_ image: CGImage) -> String {
+        var t = DispatchTime.now().uptimeNanoseconds
+        let lap = { () -> Int in
+            defer { t = DispatchTime.now().uptimeNanoseconds }
+            return elapsedMs(since: t)
+        }
         self.image = image
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         frozenLayer.contents = image
+        let contents = lap()
         loupe?.setFrozen(image, viewWidth: bounds.width)
+        let loupeMs = lap()
         CATransaction.commit()
+        let commit = lap()
         // The loupe and the window under the cursor show at once, not on the first mouse move.
         refreshAtMouse()
+        return "contents=\(contents) loupe=\(loupeMs) commit=\(commit) refresh=\(lap())"
     }
 
     /// Draws the pointer, guides, highlight and loupe at the mouse, without waiting for it to move.
