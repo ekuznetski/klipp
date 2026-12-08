@@ -28,7 +28,8 @@ struct TextEditFieldTests {
     @Test func fieldGrowsToEveryWrappedLine() throws {
         let a = text("Тут")
         let tv = try #require(TextEditField.make(for: a, renderer: renderer))
-        for piece in [" в оригинале", " есть еще", " Баланс и", " непонятно что это", " и ещё строка текста"] {
+        let pieces = [" в оригинале", " есть еще", " Баланс и", " непонятно что это", " и ещё строка текста"]
+        for piece in Array(repeating: pieces, count: 6).joined() {
             type(piece, into: tv)
             let n = lines(tv, a)
             #expect(tv.frame.height >= CGFloat(n) * lineHeight(a) - 0.5, "\(n) lines cut off after '\(piece)'")

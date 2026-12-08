@@ -18,11 +18,18 @@ struct TextWrapTests {
         return renderer.textLayout(string, origin: origin, fontSize: renderer.fontSize(a), maxWidth: renderer.textWrapWidth(a))
     }
 
-    @Test func longTextWrapsInsideTheImage() {
-        let a = text(String(repeating: "wrap me please ", count: 20), at: CGPoint(x: 300, y: 40))
+    @Test func textStartedOnTheImageRunsPastItsEdge() {
+        let a = text("a caption near the right edge of the screenshot", at: CGPoint(x: image.width - 150, y: 40))
+        let box = renderer.textBackgroundRect(a)!
+        #expect(layout(a).lines.count == 1)
+        #expect(box.maxX > image.width)
+    }
+
+    @Test func longTextWrapsAtTheCanvasLimit() {
+        let a = text(String(repeating: "wrap me please ", count: 60), at: CGPoint(x: 300, y: 40))
         let box = renderer.textBackgroundRect(a)!
         #expect(layout(a).lines.count > 1)
-        #expect(box.maxX <= image.width + 0.5)
+        #expect(box.maxX <= renderer.canvasLimit(imageSize: image).maxX + 0.5)
     }
 
     @Test func wordWiderThanTheLineIsCutBetweenLetters() {

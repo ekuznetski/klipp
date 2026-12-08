@@ -598,13 +598,13 @@ public struct AnnotationRenderer: Sendable {
         let fontSize: CGFloat
     }
 
-    /// Widest a text's lines may be before they wrap: up to the screenshot's right edge, less the
-    /// background's padding. A text that starts past the screenshot (a caption beside it) wraps at
-    /// the edge of the canvas instead. Never narrower than four letters, so a text placed at the
+    /// Widest a text's lines may be before they wrap: up to the edge the canvas may grow to, less
+    /// the background's padding, so a text started on the screenshot runs past its edge and the
+    /// finished image grows to hold it. Never narrower than four letters, so a text placed at the
     /// very edge stays readable. Nil (no wrapping) when the image size is unknown.
     public func textWrapWidth(_ a: Annotation) -> CGFloat? {
         guard let imageSize, case .text(let origin, _) = a.kind else { return nil }
-        let right = origin.x < imageSize.width ? imageSize.width : canvasLimit(imageSize: imageSize).maxX
+        let right = canvasLimit(imageSize: imageSize).maxX
         return max(right - textPaddingX(fontSize: fontSize(a)) - origin.x, 4 * fontSize(a))
     }
 
