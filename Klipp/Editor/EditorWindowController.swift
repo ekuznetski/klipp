@@ -57,7 +57,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     /// `keepFocus`: opened from the navigator, which keeps the keyboard (arrows, Space, Delete, Cmd+C).
     func open(_ record: CaptureRecord, keepFocus: Bool = false) {
-        Log.editor.notice("open \(record.name, privacy: .public)")
+        Log.editor.notice("open \(record.name, privacy: .public), \(MemoryUsage.summary, privacy: .public)")
         leaveCurrent()
         // Quick clicks through the history decode in order; only the last one is shown.
         openGeneration += 1
@@ -105,7 +105,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// `background`: a new capture replaces what an editor left open shows, without bringing the editor
     /// forward or touching the clipboard, so switching to Klipp later shows the newest screenshot.
     func openUnsaved(_ image: CGImage, scale: CGFloat, id: Int, background: Bool = false) {
-        Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public) background=\(background, privacy: .public)")
+        Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public) background=\(background, privacy: .public), \(MemoryUsage.summary, privacy: .public)")
         leaveCurrent()
         openGeneration += 1
         pendingName = nil
@@ -735,7 +735,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     func windowWillClose(_ notification: Notification) {
-        Log.editor.notice("close")
+        Log.editor.notice("close, \(MemoryUsage.summary, privacy: .public)")
         leaveCurrent()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []

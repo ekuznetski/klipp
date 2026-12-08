@@ -70,7 +70,7 @@ final class CaptureOutput {
                 output.latest?.image = own
                 switch result {
                 case .success(let record):
-                    Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes; encoded at +\(tEncoded, privacy: .public) save=\(saveMs, privacy: .public) on main at +\(elapsedMs(since: t0), privacy: .public) ms after deliver")
+                    Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes; encoded at +\(tEncoded, privacy: .public) save=\(saveMs, privacy: .public) on main at +\(elapsedMs(since: t0), privacy: .public) ms after deliver, \(MemoryUsage.summary, privacy: .public)")
                     output.latest?.record = record
                     EditorWindowController.shared.captureSaved(id: gen, as: record)
                     HistoryCleaner.run()

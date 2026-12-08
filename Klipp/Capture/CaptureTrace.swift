@@ -88,6 +88,6 @@ final class CaptureTrace {
         running = false
         let down = downAt.map { "+\($0)" } ?? "-"
         let up = upAt.map { "+\($0)" } ?? "-"
-        Log.capture.notice("pointer \(outcome, privacy: .public) after \(self.sinceStart, privacy: .public) ms: down=\(down, privacy: .public) up=\(up, privacy: .public) ms; hover \(self.stats[.hover, default: PointerStats()].summary, privacy: .public); drag \(self.stats[.drag, default: PointerStats()].summary, privacy: .public); main blocks=\(self.blocks, privacy: .public) maxMs=\(self.maxBlockMs, privacy: .public)")
+        Log.capture.notice("pointer \(outcome, privacy: .public) after \(self.sinceStart, privacy: .public) ms: down=\(down, privacy: .public) up=\(up, privacy: .public) ms; hover \(self.stats[.hover, default: PointerStats()].summary, privacy: .public); drag \(self.stats[.drag, default: PointerStats()].summary, privacy: .public); main blocks=\(self.blocks, privacy: .public) maxMs=\(self.maxBlockMs, privacy: .public), \(MemoryUsage.summary, privacy: .public)")
     }
 }

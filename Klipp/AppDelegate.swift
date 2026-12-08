@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        Log.app.notice("launch version=\(version, privacy: .public) macOS=\(ProcessInfo.processInfo.operatingSystemVersionString, privacy: .public) screens=\(NSScreen.screens.map { "\(Int($0.frame.width))x\(Int($0.frame.height))@\($0.backingScaleFactor)" }.joined(separator: ","), privacy: .public)")
+        Log.app.notice("launch version=\(version, privacy: .public) macOS=\(ProcessInfo.processInfo.operatingSystemVersionString, privacy: .public) screens=\(NSScreen.screens.map { "\(Int($0.frame.width))x\(Int($0.frame.height))@\($0.backingScaleFactor)" }.joined(separator: ","), privacy: .public), \(MemoryUsage.summary, privacy: .public)")
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Klipp")
         let menu = NSMenu()
@@ -32,6 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = item
         MainMenu.install()
         HistoryCleaner.start()
+        // Memory over the whole run, so growth between captures and editor sessions shows up.
+        let memoryTimer = Timer(timeInterval: 15 * 60, repeats: true) { _ in
+            Log.app.notice("memory \(MemoryUsage.summary, privacy: .public)")
+        }
+        memoryTimer.tolerance = 60
+        RunLoop.main.add(memoryTimer, forMode: .common)
         HotkeyController.shared.start { [weak self] action in
             switch action {
             case .capture: self?.capture.start()

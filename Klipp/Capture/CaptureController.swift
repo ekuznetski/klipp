@@ -66,7 +66,7 @@ final class CaptureController {
         lastStartAt = t0
         let tPermission = elapsedMs(since: t0)
         PreviewPanel.shared.captureActive = true
-        Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public) idle=\(idle, privacy: .public)s")
+        Log.capture.notice("start screens=\(NSScreen.screens.count, privacy: .public) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?", privacy: .public) dim=\(CaptureSettings.dimMode.rawValue, privacy: .public) idle=\(idle, privacy: .public)s, \(MemoryUsage.summary, privacy: .public)")
 
         // Overlays go up first, over the live screen, so the dim appears at once; the frozen
         // frames replace the live view a moment later, before anything on screen can change.
