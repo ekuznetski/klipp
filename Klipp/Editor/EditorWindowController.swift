@@ -247,7 +247,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         history.onSelect = { [weak self] record in self?.open(record, keepFocus: true) }
         history.onDelete = { [weak self] records in self?.trash(records) }
         history.onCopy = { [weak self] records in self?.copy(records) }
-        history.onStitch = { [weak self] records, direction in self?.stitch(records, direction) }
+        history.onStitch = { [weak self] records, direction, gap in self?.stitch(records, direction, gap: gap) }
         history.onCompare = { before, after in
             guard let a = Self.loadImage(before.pngURL), let b = Self.loadImage(after.pngURL) else { return }
             CompareWindowController.shared.show(before: a, after: b, scale: Self.scale(of: before.pngURL))
@@ -591,13 +591,13 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     /// Joins the screenshots into a new one in the history and opens it (which also copies it).
-    private func stitch(_ records: [CaptureRecord], _ direction: Stitch.Direction) {
+    private func stitch(_ records: [CaptureRecord], _ direction: Stitch.Direction, gap: Int) {
         let store = self.store
         saveQueue.async {
             let images = records.compactMap { Self.loadImage($0.pngURL) }
             let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
             guard images.count == records.count,
-                  let joined = Stitch.join(images, direction: direction, gap: 24, background: white) else {
+                  let joined = Stitch.join(images, direction: direction, gap: gap, background: white) else {
                 DispatchQueue.main.async { MainActor.assumeIsolated { EditorWindowController.shared.toast("Could not join these screenshots") } }
                 return
             }

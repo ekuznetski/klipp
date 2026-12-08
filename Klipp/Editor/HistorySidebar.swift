@@ -12,7 +12,7 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     var onDelete: (([CaptureRecord]) -> Void)?
     var onCopy: (([CaptureRecord]) -> Void)?
     var onCopyText: ((CaptureRecord) -> Void)?
-    var onStitch: (([CaptureRecord], Stitch.Direction) -> Void)?
+    var onStitch: (([CaptureRecord], Stitch.Direction, Int) -> Void)?
     var onCompare: ((CaptureRecord, CaptureRecord) -> Void)?
 
     private let table = DeletableTable()
@@ -271,12 +271,14 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         let targets = menuTargets
         guard !targets.isEmpty else { return }
         let several = targets.count > 1
-        func add(_ title: String, _ action: @escaping () -> Void) {
+        @discardableResult
+        func add(_ title: String, to target: NSMenu? = nil, _ action: @escaping () -> Void) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
             let box = MenuAction(action)
             item.target = box
             item.representedObject = box
-            menu.addItem(item)
+            (target ?? menu).addItem(item)
+            return item
         }
         add(several ? "Copy \(targets.count) Screenshots" : "Copy") { [weak self] in self?.onCopy?(targets) }
         if !several { add("Copy Text") { [weak self] in self?.onCopyText?(targets[0]) } }
@@ -286,8 +288,20 @@ final class HistorySidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         if several {
             // Oldest first, as the steps happened.
             let ordered = targets.sorted { $0.date < $1.date }
-            add("Stitch Top to Bottom") { [weak self] in self?.onStitch?(ordered, .vertical) }
-            add("Stitch Side by Side") { [weak self] in self?.onStitch?(ordered, .horizontal) }
+            // Each direction offers the gap; the last one picked is checked and used next time.
+            for (title, direction) in [("Stitch Top to Bottom", Stitch.Direction.vertical), ("Stitch Side by Side", .horizontal)] {
+                let gaps = NSMenu()
+                for gap in Stitch.gaps {
+                    let item = add(gap == 0 ? "No Gap" : "\(gap) px Gap", to: gaps) { [weak self] in
+                        CaptureSettings.stitchGap = gap
+                        self?.onStitch?(ordered, direction, gap)
+                    }
+                    item.state = gap == CaptureSettings.stitchGap ? .on : .off
+                }
+                let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                parent.submenu = gaps
+                menu.addItem(parent)
+            }
             if ordered.count == 2 { add("Compare") { [weak self] in self?.onCompare?(ordered[0], ordered[1]) } }
         }
         add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets.map(\.pngURL)) }

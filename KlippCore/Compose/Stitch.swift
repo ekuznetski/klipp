@@ -4,6 +4,11 @@ import CoreGraphics
 public enum Stitch {
     public enum Direction: Sendable { case vertical, horizontal }
 
+    /// Gaps between the screenshots offered in the menu, in pixels, and the one used until another
+    /// is picked.
+    public static let gaps = [0, 12, 24, 48]
+    public static let defaultGap = 24
+
     /// The images in order, `gap` pixels apart on `background`. Each keeps its own size; narrower
     /// (or, side by side, shorter) ones are centred across. Nil when there is nothing to join or
     /// the result would exceed `maxSide` pixels.

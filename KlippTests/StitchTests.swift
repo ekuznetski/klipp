@@ -33,4 +33,15 @@ struct StitchTests {
         #expect(Stitch.join([], direction: .vertical, gap: 0, background: white) == nil)
         #expect(Stitch.join([solid(10, 10, 1), solid(10, 10, 1)], direction: .vertical, gap: 0, background: white, maxSide: 15) == nil)
     }
+
+    @Test func gapsOfferedIncludeNoneAndTheDefault() {
+        #expect(Stitch.gaps.first == 0)
+        #expect(Stitch.gaps.contains(Stitch.defaultGap))
+        #expect(Stitch.gaps == Stitch.gaps.sorted())
+    }
+
+    @Test func noGapPutsTheImagesEdgeToEdge() {
+        let out = Stitch.join([solid(30, 50, 1), solid(20, 50, 0)], direction: .horizontal, gap: 0, background: white)!
+        #expect(out.width == 50)
+    }
 }

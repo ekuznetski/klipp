@@ -1,4 +1,5 @@
 import Foundation
+import KlippCore
 
 /// When the capture overlay dims the screen.
 enum DimMode: String, CaseIterable {
@@ -30,6 +31,7 @@ enum CaptureSettings {
     static let retentionKey = "historyRetentionDays"
     static let previewSecondsKey = "previewVisibleSeconds"
     static let loupeKey = "loupeStyle"
+    static let stitchGapKey = "stitchGap"
 
     static var dimMode: DimMode {
         let d = UserDefaults.standard
@@ -37,6 +39,11 @@ enum CaptureSettings {
         return d.object(forKey: legacyDimKey) as? Bool == false ? .never : .whileDragging
     }
     static var autosave: Bool { UserDefaults.standard.object(forKey: autosaveKey) as? Bool ?? true }
+    /// Pixels between stitched screenshots: the last one picked in the history menu.
+    static var stitchGap: Int {
+        get { UserDefaults.standard.object(forKey: stitchGapKey) as? Int ?? Stitch.defaultGap }
+        set { UserDefaults.standard.set(newValue, forKey: stitchGapKey) }
+    }
     static var openEditorAfterCapture: Bool { UserDefaults.standard.bool(forKey: openEditorKey) }
     /// 0 keeps history forever.
     static var retentionDays: Int { UserDefaults.standard.integer(forKey: retentionKey) }
