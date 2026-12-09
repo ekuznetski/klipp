@@ -107,6 +107,11 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         (self.id, self.kind, self.color, self.size) = (id, kind, color, size)
     }
 
+    /// A highlighter stroke: drawn with the other strokes of its colour, under every other shape.
+    public var isMarker: Bool {
+        if case .marker = kind { true } else { false }
+    }
+
     /// The mode of a hide shape (pixelate or solid fill); nil for any other shape.
     public var redactMode: RedactMode? {
         switch kind {

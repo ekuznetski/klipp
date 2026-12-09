@@ -29,7 +29,44 @@ public struct AnnotationRenderer: Sendable {
 
     public func draw(_ shapes: [Annotation], original: CGImage, in ctx: CGContext) {
         drawSpotlights(shapes, in: ctx)
-        for a in shapes { draw(a, original: original, in: ctx) }
+        drawMarkers(shapes, in: ctx)
+        for a in shapes where !a.isMarker { draw(a, original: original, in: ctx) }
+    }
+
+    /// Highlighter strokes, all of them under the other shapes. The strokes of one colour are drawn
+    /// opaque into one layer laid down translucent, so where they cross is no darker than a single
+    /// stroke; strokes of different colours still mix. Other shapes in `shapes` are skipped.
+    public func drawMarkers(_ shapes: [Annotation], in ctx: CGContext) {
+        var colours: [RGBA] = []
+        var strokes: [RGBA: [Annotation]] = [:]
+        for a in shapes where a.isMarker {
+            let colour = RGBA(a.color.r, a.color.g, a.color.b)
+            if strokes[colour] == nil { colours.append(colour) }
+            strokes[colour, default: []].append(a)
+        }
+        for colour in colours {
+            let group = strokes[colour]!
+            let area = group.reduce(CGRect.null) { $0.union(bounds($1)) }
+            guard !area.isNull, !area.isEmpty else { continue }
+            ctx.saveGState()
+            ctx.setAlpha(0.4)
+            ctx.beginTransparencyLayer(in: area, auxiliaryInfo: nil)
+            ctx.setStrokeColor(colour.cgColor)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            for a in group {
+                guard case .marker(let points) = a.kind, let first = points.first else { continue }
+                let path = CGMutablePath()
+                path.move(to: first)
+                if points.count == 1 { path.addLine(to: first) }
+                for p in points.dropFirst() { path.addLine(to: p) }
+                ctx.setLineWidth(markerWidth(a))
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
     }
 
     /// Dims everything outside the spotlights (one pass for all of them, under the other shapes).
@@ -271,18 +308,8 @@ public struct AnnotationRenderer: Sendable {
             let layout = textLayout(String(n), origin: .zero, fontSize: d * 0.55)
             let origin = CGPoint(x: c.x - layout.frame.width / 2, y: c.y - layout.frame.height / 2)
             drawLines(textLayout(String(n), origin: origin, fontSize: d * 0.55), color: textInk(a).cgColor, in: ctx)
-        case .marker(let points):
-            guard let first = points.first else { return }
-            let path = CGMutablePath()
-            path.move(to: first)
-            if points.count == 1 { path.addLine(to: first) }
-            for p in points.dropFirst() { path.addLine(to: p) }
-            ctx.setStrokeColor(a.color.cgColor.copy(alpha: 0.4) ?? a.color.cgColor)
-            ctx.setLineWidth(markerWidth(a))
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.addPath(path)
-            ctx.strokePath()
+        case .marker:
+            drawMarkers([a], in: ctx)
         case .spotlight:
             break  // drawn for all spotlights at once, see drawSpotlights
         }

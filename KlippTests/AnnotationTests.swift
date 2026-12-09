@@ -361,6 +361,42 @@ struct AnnotationTests {
         ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
         return Int(ctx.data!.assumingMemoryBound(to: UInt8.self)[3])
     }
+
+    // MARK: Highlighter
+
+    private func marker(_ a: CGPoint, _ b: CGPoint, _ color: RGBA) -> Annotation {
+        Annotation(kind: .marker(points: [a, b]), color: color, size: .medium)
+    }
+
+    // Strokes are 32 px wide here; all of them stay inside the image so the canvas is not enlarged.
+
+    @Test func crossingHighlighterStrokesOfOneColourAreNoDarkerWhereTheyCross() {
+        let yellow = RGBA(1, 0.85, 0)
+        let across = marker(CGPoint(x: 40, y: 100), CGPoint(x: 260, y: 100), yellow)
+        let down = marker(CGPoint(x: 150, y: 30), CGPoint(x: 150, y: 170), yellow)
+        let out = renderer.flatten([across, down], original: blank(300, 200))!
+        #expect(out.width == 300 && out.height == 200)
+        #expect(pixel(out, 150, 100) == pixel(out, 60, 100), "the crossing looks like the stroke alone")
+        #expect(pixel(out, 60, 100) != pixel(blank(300, 200), 60, 100), "the stroke is drawn")
+    }
+
+    @Test func highlighterStrokesOfDifferentColoursStillMix() {
+        let across = marker(CGPoint(x: 40, y: 100), CGPoint(x: 260, y: 100), RGBA(1, 0.85, 0))
+        let down = marker(CGPoint(x: 150, y: 30), CGPoint(x: 150, y: 170), RGBA(0, 0.6, 1))
+        let out = renderer.flatten([across, down], original: blank(300, 200))!
+        #expect(pixel(out, 150, 100) != pixel(out, 60, 100))
+        #expect(pixel(out, 150, 100) != pixel(out, 150, 50))
+    }
+
+    @Test func highlighterLiesUnderShapesDrawnBeforeIt() {
+        let rect = Annotation(kind: .rectangle(CGRect(x: 40, y: 40, width: 200, height: 100)), color: red, size: .medium)
+        let over = marker(CGPoint(x: 40, y: 40), CGPoint(x: 260, y: 40), RGBA(0, 0.6, 1))
+        let out = renderer.flatten([rect, over], original: blank(300, 200))!
+        let alone = renderer.flatten([rect], original: blank(300, 200))!
+        #expect(pixel(alone, 140, 40).r > 200, "the outline is there")
+        #expect(pixel(out, 140, 40) == pixel(alone, 140, 40), "the outline stays untinted")
+        #expect(pixel(out, 140, 25) != pixel(alone, 140, 25), "the highlight is drawn beside it")
+    }
 }
 
 @Suite struct ArrowBendTests {

@@ -239,7 +239,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.addPath(renderer.roundedOutline(canvasRect))
         ctx.clip()
         renderer.drawSpotlights(model.shapes, in: ctx)
-        for a in model.shapes where a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
+        renderer.drawMarkers(model.shapes.filter { $0.isMarker && cachedBounds($0).intersects(dirtyRect) }, in: ctx)
+        for a in model.shapes where !a.isMarker && a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
         }
