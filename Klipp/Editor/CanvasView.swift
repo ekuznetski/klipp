@@ -240,7 +240,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.clip()
         renderer.drawSpotlights(model.shapes, in: ctx)
         renderer.drawMarkers(model.shapes.filter { $0.isMarker && cachedBounds($0).intersects(dirtyRect) }, in: ctx)
-        for a in model.shapes where !a.isMarker && a.id != editingTextID && cachedBounds(a).intersects(dirtyRect) {
+        let reach = renderer.shadowReach
+        for a in model.shapes where !a.isMarker && a.id != editingTextID
+            && cachedBounds(a).insetBy(dx: -reach, dy: -reach).intersects(dirtyRect) {
             let live: Bool = if case .creating(let id, _) = drag { id == a.id } else { false }
             renderer.draw(a, original: original, in: ctx, isComplete: !live)
         }
@@ -397,7 +399,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// Marks the area a shape covers (before and after a change) for redraw.
     private func invalidate<S: Sequence>(_ ids: S, extra: [Annotation] = []) where S.Element == UUID? {
-        let pad = handleSize * 2
+        let pad = max(handleSize * 2, renderer.shadowReach)
         for a in model.shapes.filter({ ids.contains($0.id) }) + extra {
             // A spotlight dims everything around it: any change to one repaints the whole view.
             if case .spotlight = a.kind { needsDisplay = true; return }

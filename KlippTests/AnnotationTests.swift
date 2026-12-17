@@ -34,6 +34,17 @@ struct AnnotationTests {
         #expect(pixel(out, 70, 40) == pixel(blank(), 70, 40), "inside stays untouched")
     }
 
+    @Test func shapesCastALightShadowDownwardButHighlightsAndHideShapesDoNot() {
+        let solid = Annotation(kind: .solid(CGRect(x: 40, y: 30, width: 100, height: 40)), color: red, size: .medium)
+        let out = renderer.flatten([solid], original: blank(gray: 1))!
+        let below = pixel(out, 90, 71), above = pixel(out, 90, 28)
+        #expect(below.r < 245, "shadow just under the bottom edge")
+        #expect(below.r < above.r, "the shadow falls down, not up")
+        #expect(pixel(out, 90, 90) == pixel(blank(gray: 1), 90, 90), "and stays close to the shape")
+        let hide = Annotation(kind: .pixelate(CGRect(x: 40, y: 30, width: 100, height: 40)), color: red, size: .medium)
+        #expect(pixel(renderer.flatten([hide], original: blank(gray: 1))!, 90, 71) == pixel(blank(gray: 1), 90, 71))
+    }
+
     @Test func roundedCornersLeaveTheCornerPixelEmpty() {
         let rect = Annotation(kind: .rectangle(CGRect(x: 20, y: 20, width: 100, height: 60)), color: red, size: .small)
         let out = renderer.flatten([rect], original: blank())!

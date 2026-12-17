@@ -231,6 +231,46 @@ public struct AnnotationRenderer: Sendable {
     public func draw(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool = true) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        if castsShadow(a) {
+            beginShadow(around: bounds(a), in: ctx)
+            // Runs before the restore above: the shape's parts are laid down with one shared shadow.
+            defer { ctx.endTransparencyLayer() }
+            drawShape(a, original: original, in: ctx, isComplete: isComplete)
+        } else {
+            drawShape(a, original: original, in: ctx, isComplete: isComplete)
+        }
+    }
+
+    // MARK: Shadow
+
+    /// A light shadow, in points, so it shows which shape lies on top and lifts the shape off a busy
+    /// screenshot: 1 down, blurred by 3, black at 30%.
+    static let shadowOffset: CGFloat = 1
+    static let shadowBlur: CGFloat = 3
+
+    /// How far a shadow reaches past its shape's bounds, in pixels (what a repaint must cover).
+    public var shadowReach: CGFloat { (Self.shadowOffset + Self.shadowBlur) * scale }
+
+    /// Highlights, hide shapes and spotlights lie flat on the screenshot; pen strokes stay as drawn.
+    func castsShadow(_ a: Annotation) -> Bool {
+        switch a.kind {
+        case .arrow, .rectangle, .ellipse, .text, .solid, .counter: true
+        case .pen, .marker, .pixelate, .spotlight: false
+        }
+    }
+
+    /// Starts a layer whose content casts the shadow once, as a whole. Shadow sizes ignore the current
+    /// transform, so they are mapped through it: the shadow then keeps its size in the image at any
+    /// zoom, and falls down the image whichever way the context is flipped.
+    private func beginShadow(around box: CGRect, in ctx: CGContext) {
+        let m = ctx.ctm
+        let d = Self.shadowOffset * scale, b = Self.shadowBlur * scale
+        let down = CGSize(width: m.c * d, height: m.d * d)
+        ctx.setShadow(offset: down, blur: hypot(m.a * b, m.b * b), color: CGColor(gray: 0, alpha: 0.3))
+        ctx.beginTransparencyLayer(in: box.insetBy(dx: -shadowReach, dy: -shadowReach), auxiliaryInfo: nil)
+    }
+
+    private func drawShape(_ a: Annotation, original: CGImage, in ctx: CGContext, isComplete: Bool) {
         // Outlines are turned as paths, never by turning the context: on screen (a layer-backed
         // view) a stroke drawn under a turned context loses the tips of its corners, cut flat where
         // the stroke reaches past the path. Fills, letters and images are drawn turned as they are.
