@@ -147,6 +147,19 @@ public struct EditorModel: Sendable {
         selection = Set(fresh.map(\.id))
     }
 
+    /// Brings the selected shapes to the top, keeping their order among themselves, as part of the
+    /// live change (a click that raises a shape and the drag after it undo as one step). Markers and
+    /// spotlights keep their own bottom layer whatever their place in the list.
+    public mutating func raiseSelection() {
+        let ids = selection
+        let raised = shapes.filter { ids.contains($0.id) }
+        guard !raised.isEmpty, shapes.suffix(raised.count).map(\.id) != raised.map(\.id) else { return }
+        preview { shapes in
+            shapes.removeAll { ids.contains($0.id) }
+            shapes += raised
+        }
+    }
+
     /// Moves the selected shapes (arrow keys). With `limit` and `bounds` the move is cut short so the
     /// selection stays inside `limit`. A run of nudges of the same selection is one undo step.
     public mutating func nudgeSelection(by d: CGVector, within limit: CGRect? = nil, bounds: ((Annotation) -> CGRect)? = nil) {

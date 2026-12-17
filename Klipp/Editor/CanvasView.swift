@@ -446,6 +446,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 return
             }
             if !model.selection.contains(hit.id) { setSelection([hit.id]) }
+            // A clicked shape comes to the top; the drag that may follow joins this undo step.
+            model.raiseSelection()
+            invalidate(model.selection.map { Optional($0) })
             if event.clickCount == 2, case .text = hit.kind { beginTextEdit(hit); return }
             // Alt-drag moves a copy and leaves the original (as in Figma); a click alone copies nothing.
             duplicateOnDrag = event.modifierFlags.contains(.option)

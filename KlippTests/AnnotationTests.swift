@@ -129,6 +129,38 @@ struct AnnotationTests {
         #expect(model.revision > r)
     }
 
+    @Test func clickedShapeComesToTheTopAsOneUndoStepWithItsDrag() {
+        var model = EditorModel()
+        let text = Annotation(kind: .text(origin: .zero, string: "a"), color: red, size: .small)
+        let arrow = Annotation(kind: .arrow(from: .zero, to: CGPoint(x: 20, y: 0)), color: red, size: .small)
+        model.commit { $0 += [text, arrow] }
+        model.selection = [text.id]
+        model.raiseSelection()
+        model.preview { $0[1] = $0[1].moved(by: CGVector(dx: 5, dy: 0)) }
+        model.endLive()
+        #expect(model.shapes.map(\.id) == [arrow.id, text.id])
+        model.undo()
+        #expect(model.shapes == [text, arrow])
+    }
+
+    @Test func raisingTheTopShapeLeavesNoUndoStep() {
+        var model = EditorModel()
+        let a = Annotation(kind: .rectangle(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        let b = Annotation(kind: .ellipse(CGRect(x: 0, y: 0, width: 10, height: 10)), color: red, size: .small)
+        let c = Annotation(kind: .counter(center: .zero, number: 1), color: red, size: .small)
+        model.commit { $0 += [a, b, c] }
+        let r = model.revision
+        model.selection = [c.id]
+        model.raiseSelection()
+        model.endLive()
+        #expect(model.revision == r)
+        // A group keeps its own order when raised.
+        model.selection = [a.id, b.id]
+        model.raiseSelection()
+        model.endLive()
+        #expect(model.shapes.map(\.id) == [c.id, a.id, b.id])
+    }
+
     @Test func cancelLiveLeavesNoTrace() {
         var model = EditorModel()
         let a = Annotation(kind: .text(origin: .zero, string: ""), color: red, size: .small)
