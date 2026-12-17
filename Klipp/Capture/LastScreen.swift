@@ -4,9 +4,9 @@ import KlippCore
 import UniformTypeIdentifiers
 
 /// The whole screen frame behind the latest capture, kept so the editor can expand that capture to
-/// show what was around it. Only the latest is kept: the next capture replaces it, a capture with no
-/// frame around it (full screen) drops it, and Klipp clears it at launch. It waits on disk, not in
-/// memory: a 5K frame is about 60 MB decoded.
+/// show what was around it. Only the latest is kept: the next capture replaces it, and a capture with
+/// no frame around it (full screen) drops it. It waits on disk, not in memory (a 5K frame is about
+/// 60 MB decoded), with a note of which capture it belongs to, so it outlives a restart of Klipp.
 @MainActor
 enum LastScreen {
     private struct Entry {
@@ -18,6 +18,9 @@ enum LastScreen {
         var file: URL
         var written = false
     }
+
+    /// What `note.json` keeps across launches; only a capture saved to history can be found again.
+    private struct Note: Codable { var file: String; var record: String; var area: CGRect }
 
     private static var entry: Entry?
     /// Called when a frame becomes ready or goes, so an open editor can show or hide Expand.
@@ -42,6 +45,7 @@ enum LastScreen {
                 Log.store.info("screen frame kept \(frame.width, privacy: .public)x\(frame.height, privacy: .public) ok=\(written, privacy: .public) in \(elapsedMs(since: start), privacy: .public) ms")
                 if written { entry?.written = true } else { entry = nil }
                 removeAll(except: written ? file : nil)
+                saveNote()
                 onChange?()
             } }
         }
@@ -56,7 +60,7 @@ enum LastScreen {
 
     /// The capture `id` was saved to history as `record`.
     static func attach(record: String, to id: Int) {
-        if entry?.id == id { entry?.record = record }
+        if entry?.id == id { entry?.record = record; saveNote() }
     }
 
     /// Where the open capture lies in the kept frame, if the frame is its own and ready.
@@ -70,7 +74,7 @@ enum LastScreen {
     /// The capture was expanded, or the expansion undone: its original now lies at `area`.
     static func setArea(_ area: CGRect, record: String?, capture id: Int?) {
         guard let e = entry else { return }
-        if (id != nil && e.id == id) || (record != nil && e.record == record) { entry?.area = area }
+        if (id != nil && e.id == id) || (record != nil && e.record == record) { entry?.area = area; saveNote() }
     }
 
     /// Decodes the kept frame off the main thread.
@@ -94,13 +98,36 @@ enum LastScreen {
         return CGImageDestinationFinalize(dest)
     }
 
-    private static func removeAll(except keep: URL?) {
-        let fm = FileManager.default
-        for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url != keep {
-            try? fm.removeItem(at: url)
-        }
+    private static var noteURL: URL { folder.appendingPathComponent("note.json") }
+
+    /// Notes the ready frame of a saved capture; an unsaved one is not found again after a restart.
+    private static func saveNote() {
+        guard let e = entry, e.written, let record = e.record,
+              let data = try? JSONEncoder().encode(Note(file: e.file.lastPathComponent, record: record, area: e.area))
+        else { try? FileManager.default.removeItem(at: noteURL); return }
+        try? data.write(to: noteURL, options: .atomic)
     }
 
-    /// At launch: a frame left from the last run belongs to no capture any more.
-    static func removeLeftovers() { removeAll(except: nil) }
+    private static func removeAll(except keep: URL?) {
+        let fm = FileManager.default
+        for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where url != keep && url.lastPathComponent != noteURL.lastPathComponent {
+            try? fm.removeItem(at: url)
+        }
+        if keep == nil { try? fm.removeItem(at: noteURL) }
+    }
+
+    /// At launch: picks up the frame of the last run's latest capture, so that capture can still be
+    /// expanded; anything else in the folder is dropped. Capture ids restart with each run, so the
+    /// frame is found again by its history name only.
+    static func restore() {
+        guard let data = try? Data(contentsOf: noteURL), let note = try? JSONDecoder().decode(Note.self, from: data),
+              FileManager.default.fileExists(atPath: folder.appendingPathComponent(note.file).path) else {
+            removeAll(except: nil)
+            return
+        }
+        let file = folder.appendingPathComponent(note.file)
+        entry = Entry(id: 0, record: note.record, area: note.area, file: file, written: true)
+        removeAll(except: file)
+    }
 }
