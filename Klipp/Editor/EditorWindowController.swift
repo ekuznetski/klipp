@@ -43,22 +43,29 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     // MARK: Opening
 
     /// Opens the latest capture: the in-memory one if it has not been saved, else the newest in history.
-    func openLatest() {
+    /// `screen`: the editor comes up on it (moving there if open elsewhere); nil leaves it where it is.
+    func openLatest(on screen: NSScreen? = nil) {
         if let latest = CaptureOutput.shared.latest {
             if let record = latest.record, FileManager.default.fileExists(atPath: record.originalURL.path) {
-                open(record)
+                open(record, on: screen)
                 return
             }
             if latest.record == nil {
-                openUnsaved(latest.image, scale: latest.scale, id: latest.id)
+                openUnsaved(latest.image, scale: latest.scale, id: latest.id, on: screen)
                 return
             }
         }
-        if let newest = store.list().first { open(newest) } else { showWindow() }
+        if let newest = store.list().first { open(newest, on: screen) } else { showWindow(on: screen) }
+    }
+
+    /// The screen under the pointer: where the preview was clicked or the capture was taken.
+    static var screenUnderMouse: NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
     }
 
     /// `keepFocus`: opened from the navigator, which keeps the keyboard (arrows, Space, Delete, Cmd+C).
-    func open(_ record: CaptureRecord, keepFocus: Bool = false) {
+    func open(_ record: CaptureRecord, keepFocus: Bool = false, on screen: NSScreen? = nil) {
         Log.editor.notice("open \(record.name, privacy: .public), \(MemoryUsage.summary, privacy: .public)")
         leaveCurrent()
         // Quick clicks through the history decode in order; only the last one is shown.
@@ -67,6 +74,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         pendingName = record.name
         let revisionAtOpen = canvas?.model.revision
         let url = record.originalURL, annotations = record.annotationsURL
+        // A screen is not Sendable: carry its display id across the decode and look it up again.
+        let display = screen?.displayID
         // Decoding a 5K PNG takes tens of milliseconds: off the main thread, after pending writes.
         saveQueue.async {
             guard let original = Self.loadImage(url) else {
@@ -101,7 +110,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 editor.unsavedID = nil
                 editor.stitchInfo = stitchInfo
                 editor.toolbar?.show(stitchGap: stitchInfo?.gap)
-                editor.show(original: original, document: document, keepFocus: keepFocus)
+                editor.show(original: original, document: document, keepFocus: keepFocus,
+                            on: NSScreen.screens.first { $0.displayID != nil && $0.displayID == display })
                 editor.history?.select(record)
             } }
         }
@@ -109,7 +119,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     /// `background`: a new capture replaces what an editor left open shows, without bringing the editor
     /// forward or touching the clipboard, so switching to Klipp later shows the newest screenshot.
-    func openUnsaved(_ image: CGImage, scale: CGFloat, id: Int, background: Bool = false) {
+    func openUnsaved(_ image: CGImage, scale: CGFloat, id: Int, background: Bool = false, on screen: NSScreen? = nil) {
         Log.editor.notice("open unsaved capture \(image.width, privacy: .public)x\(image.height, privacy: .public) background=\(background, privacy: .public), \(MemoryUsage.summary, privacy: .public)")
         leaveCurrent()
         openGeneration += 1
@@ -119,7 +129,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         stitchInfo = nil
         toolbar?.show(stitchGap: nil)
         let document = unsaved.flatMap { $0.id == id ? $0.document : nil } ?? AnnotationDocument(scale: Double(scale))
-        show(original: image, document: document, background: background)
+        show(original: image, document: document, background: background, on: screen)
         history?.select(nil)
     }
 
@@ -135,9 +145,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func show(original: CGImage, document: AnnotationDocument, keepFocus: Bool = false,
-                      background: Bool = false) {
+                      background: Bool = false, on screen: NSScreen? = nil) {
         let switching = window?.isVisible == true
-        if !background { showWindow() }
+        if !background { showWindow(on: screen) }
         guard let canvas else { return }
         if switching, !background, let layer = scrollView?.layer {
             // Another screenshot replaces the open one: a short cross-fade instead of a cut.
@@ -162,12 +172,16 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         scheduleClipboardUpdate(claim: true, delay: 0.05)
     }
 
-    private func showWindow() {
+    private func showWindow(on screen: NSScreen? = nil) {
         // While the editor is open Klipp is a regular app: Dock icon, Cmd+Tab, its own menu bar.
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if window == nil {
-            build()
+            build(on: screen)
             history?.reload()
+        } else if let screen, let w = window,
+                  !screen.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) {
+            // On another screen: move over at the default size; on the right one it keeps its own frame.
+            w.setFrame(Self.defaultFrame(on: screen), display: false)
         }
         AppActivation.bringToFront()
         window?.makeKeyAndOrderFront(nil)
@@ -194,9 +208,14 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
 
     // MARK: Building
 
-    private func build() {
-        let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1400, height: 900)
-        let frame = screen.insetBy(dx: screen.width * 0.1, dy: screen.height * 0.08)
+    /// The editor's first frame on `screen`: most of its visible area, centred.
+    private static func defaultFrame(on screen: NSScreen?) -> CGRect {
+        let area = (screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1400, height: 900)
+        return area.insetBy(dx: area.width * 0.1, dy: area.height * 0.08)
+    }
+
+    private func build(on screen: NSScreen?) {
+        let frame = Self.defaultFrame(on: screen)
         let w = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.title = "Klipp"

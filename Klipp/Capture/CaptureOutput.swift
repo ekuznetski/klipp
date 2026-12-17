@@ -37,14 +37,15 @@ final class CaptureOutput {
         let tPasteboard = elapsedMs(since: t0)
 
         if CaptureSettings.openEditorAfterCapture {
-            EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen)
+            EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen,
+                                                      on: EditorWindowController.screenUnderMouse)
         } else {
             // An editor left open shows the new capture from now on, so Cmd+Tab lands on it.
             if EditorWindowController.shared.isOpen {
                 EditorWindowController.shared.openUnsaved(image, scale: scale, id: gen, background: true)
             }
             PreviewPanel.shared.show(image: image, scale: scale, near: NSEvent.mouseLocation,
-                                 onOpen: { EditorWindowController.shared.openLatest() },
+                                 onOpen: { EditorWindowController.shared.openLatest(on: EditorWindowController.screenUnderMouse) },
                                  fileURL: { [weak self] in self?.dragURL() })
         }
         // Cumulative ms since deliver began: PNG job queued and clipboard promise, editor or preview shown.
