@@ -231,8 +231,10 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         DispatchQueue.main.async { [weak self] in self?.updateOverflow() }
     }
 
+    /// The row also detaches hidden views (» itself, Expand when not offered); only views it had no
+    /// room for go under ». Counting the hidden ones showed » and hid it again, over and over.
     private func updateOverflow() {
-        overflowButton.isHidden = !row.detachedViews.contains { $0 is NSButton || $0 is NSSegmentedControl }
+        overflowButton.isHidden = !row.detachedViews.contains { ($0 is NSButton || $0 is NSSegmentedControl) && !$0.isHidden }
     }
 
     /// Lists what the row detached, in row order, with the same shortcuts as the buttons.
