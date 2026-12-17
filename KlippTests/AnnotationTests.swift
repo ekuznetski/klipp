@@ -185,19 +185,21 @@ struct AnnotationTests {
         #expect(model.expansion == area)
     }
 
-    @Test func anExpansionFrameNeverCutsTheImageNorLeavesTheScreen() {
+    @Test func theExpandFrameGrowsOrShrinksAndMovesButStaysOnTheScreen() {
         let image = CGRect(x: 0, y: 0, width: 100, height: 80)
         let screen = CGRect(x: -200, y: -50, width: 1000, height: 600)
-        let all = (true, true, true, true)
-        // Dragged inward: the sides stop at the image.
-        #expect(ExpandGeometry.resized(image, edges: all, to: CGPoint(x: 50, y: 40), image: image, screen: screen) == image)
+        // Dragged inward: smaller than the screenshot is fine.
+        #expect(ExpandGeometry.resized(image, edges: (false, false, true, true), to: CGPoint(x: 50, y: 40), screen: screen)
+                == CGRect(x: 0, y: 0, width: 50, height: 40))
         // Dragged far out: the top-left stops at the screen's edge, on whole pixels.
-        let out = ExpandGeometry.resized(image, edges: (true, true, false, false), to: CGPoint(x: -900.4, y: -10.6),
-                                         image: image, screen: screen)
+        let out = ExpandGeometry.resized(image, edges: (true, true, false, false), to: CGPoint(x: -900.4, y: -10.6), screen: screen)
         #expect(out == CGRect(x: -200, y: -11, width: 300, height: 91))
-        let right = ExpandGeometry.resized(image, edges: (false, false, true, false), to: CGPoint(x: 5000, y: 0),
-                                           image: image, screen: screen)
-        #expect(right.maxX == screen.maxX && right.minX == 0 && right.height == 80)
+        // Past the opposite side the frame flips instead of collapsing.
+        let flipped = ExpandGeometry.resized(image, edges: (false, false, true, false), to: CGPoint(x: -30, y: 0), screen: screen)
+        #expect(flipped == CGRect(x: -30, y: 0, width: 30, height: 80))
+        // Moving stops at the screen's edge.
+        #expect(ExpandGeometry.moved(image, by: CGVector(dx: 5000, dy: -7.6), screen: screen)
+                == CGRect(x: 700, y: -8, width: 100, height: 80))
     }
 
     @Test func cancelLiveLeavesNoTrace() {

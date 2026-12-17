@@ -28,8 +28,8 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     var onPin: (() -> Void)?
     /// Expand: show more of the screen around the latest capture.
     var onExpand: (() -> Void)?
-    private let expandButton = EditorToolbar.iconButton("arrow.up.left.and.arrow.down.right",
-                                                        "Expand: show more of the screen around the screenshot")
+    /// A one-segment control, so it looks and lights up like the tools beside it.
+    private let expandButton = NSSegmentedControl()
     private var expanding = false
 
     private let undoButton = EditorToolbar.iconButton("arrow.uturn.backward", "Undo (Cmd+Z)")
@@ -86,6 +86,13 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         tools.selectedSegment = 1
         tools.target = self
         tools.action = #selector(toolChanged)
+        expandButton.segmentCount = 1
+        expandButton.trackingMode = .selectAny
+        let expandTip = "Expand: pick more or less of the screen the screenshot was taken from"
+        expandButton.setImage(NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right",
+                                      accessibilityDescription: "Expand")?.withSymbolConfiguration(glyph), forSegment: 0)
+        expandButton.setToolTip(expandTip, forSegment: 0)
+        expandButton.setWidth(34, forSegment: 0)
 
         colorButton = Self.swatch(currentColor, tag: 0, target: self, action: #selector(colorButtonClicked(_:)))
         Self.setSelected(colorButton, true)
@@ -165,6 +172,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         row.spacing = 12
         for v in [undoButton, redoButton, pinButton] { row.setCustomSpacing(4, after: v) }
         row.setCustomSpacing(8, after: copyTextButton)
+        row.setCustomSpacing(6, after: tools)
         row.setCustomSpacing(4, after: copy)
         // What goes first: copy text, pin, redo, undo, then the sizes; tools, colour, Copy and » always stay.
         row.setClippingResistancePriority(.defaultLow, for: .horizontal)
@@ -332,7 +340,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         penGroup.isHidden = expanding || tool != .pen
         redact.isHidden = expanding || !(tool == .pixelate || shown?.redactMode != nil)
         arrowStyle.isHidden = expanding || !(tool == .arrow || isArrow)
-        hint.stringValue = expanding ? "Drag the edges out to show more of the screen · Return applies · Esc cancels"
+        hint.stringValue = expanding ? "Drag the edges or the frame to pick any part of the screen · Return applies · Esc cancels"
             : Self.toolList.first { $0.0 == tool }?.3 ?? ""
     }
 
@@ -340,7 +348,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     func showExpand(available: Bool, active: Bool) {
         expandButton.isHidden = !available
         expanding = active
-        Self.setSelected(expandButton, active)
+        expandButton.setSelected(active, forSegment: 0)
         showOptions()
     }
 
@@ -567,7 +575,11 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     }
     @objc private func copyClicked() { onCopy?() }
     @objc private func copyTextClicked() { onCopyText?() }
-    @objc private func expandClicked() { onExpand?() }
+    /// The click toggled the segment by itself; it lights up only once Expand mode really starts.
+    @objc private func expandClicked() {
+        expandButton.setSelected(expanding, forSegment: 0)
+        onExpand?()
+    }
     @objc private func pinClicked() { onPin?() }
     @objc private func redactChanged() {
         let mode = RedactMode.allCases[redact.selectedSegment]

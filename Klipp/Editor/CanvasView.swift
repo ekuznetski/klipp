@@ -65,6 +65,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case cropResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
         /// A side or corner of the Expand frame, with the sides it moves.
         case expandResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
+        /// The Expand frame moved over the screen as a whole.
+        case expandMove(last: CGPoint)
         case handle(UUID, Handle, anchor: CGPoint)
         /// Turning `base` about `center`; `start` is the mouse's angle around it at mouse-down.
         case rotating(UUID, base: Annotation, center: CGPoint, start: CGFloat)
@@ -464,8 +466,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if let frame = expandRect {
             if let h = cropHandles(frame).first(where: { hypot($0.0.x - p.x, $0.0.y - p.y) <= handleSize }) {
                 drag = .expandResize(from: frame, edges: h.1)
-            } else if event.clickCount == 2, frame.contains(p) {
-                endExpand(apply: true)  // a double-click inside applies, as in crop mode
+            } else if frame.contains(p) {
+                // A double-click inside applies, as in crop mode; a drag moves the frame.
+                if event.clickCount == 2 { endExpand(apply: true) } else { drag = .expandMove(last: p) }
             }
             return
         }
@@ -631,7 +634,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             needsDisplay = true
         case .expandResize(let from, let edges)?:
             guard let screen = screenRect else { break }
-            expandRect = ExpandGeometry.resized(from, edges: edges, to: p, image: imageRect, screen: screen)
+            expandRect = ExpandGeometry.resized(from, edges: edges, to: p, screen: screen)
+            needsDisplay = true
+        case .expandMove(let last)?:
+            guard let screen = screenRect, let frame = expandRect else { break }
+            let moved = ExpandGeometry.moved(frame, by: CGVector(dx: p.x - last.x, dy: p.y - last.y), screen: screen)
+            expandRect = moved
+            // The mouse keeps its place on the frame when the frame stops at the screen's edge.
+            drag = .expandMove(last: CGPoint(x: last.x + moved.minX - frame.minX, y: last.y + moved.minY - frame.minY))
             needsDisplay = true
         case .marquee(let start, let current, let base)?:
             setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
@@ -697,6 +707,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         guard drag != nil else { return }
         defer { drag = nil }
         if case .expandResize? = drag { return }
+        if case .expandMove? = drag { return }
         holdTimer?.invalidate()
         holdTimer = nil
         penStraight = false
@@ -903,7 +914,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         return CGRect(x: -area.minX, y: -area.minY, width: CGFloat(frame.width), height: CGFloat(frame.height))
     }
 
-    /// Shows the screen around the screenshot with a frame to drag outward. `frame`: the decoded
+    /// Shows the screen around the screenshot with a frame to pick any part of it. `frame`: the decoded
     /// screen frame, needed the first time on this capture.
     func beginExpand(frame: CGImage? = nil) {
         guard screenArea != nil, !isExpanding, let frame = frame ?? screenFrame else { return }
