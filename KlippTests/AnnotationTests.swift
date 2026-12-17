@@ -172,6 +172,34 @@ struct AnnotationTests {
         #expect(model.shapes.map(\.id) == [c.id, a.id, b.id])
     }
 
+    @Test func expandingMovesShapesWithTheImageDropsTheCropAndUndoesInOneStep() {
+        let arrow = Annotation(kind: .arrow(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 50, y: 30)), color: red, size: .small)
+        var model = EditorModel(shapes: [arrow], crop: CGRect(x: 0, y: 0, width: 40, height: 40))
+        let area = CGRect(x: 80, y: 60, width: 300, height: 200)
+        model.expand(to: area, shift: CGVector(dx: 20, dy: 15))
+        #expect(model.shapes == [arrow.moved(by: CGVector(dx: 20, dy: 15))])
+        #expect(model.crop == nil && model.expansion == area)
+        model.undo()
+        #expect(model.shapes == [arrow] && model.crop == CGRect(x: 0, y: 0, width: 40, height: 40) && model.expansion == nil)
+        model.redo()
+        #expect(model.expansion == area)
+    }
+
+    @Test func anExpansionFrameNeverCutsTheImageNorLeavesTheScreen() {
+        let image = CGRect(x: 0, y: 0, width: 100, height: 80)
+        let screen = CGRect(x: -200, y: -50, width: 1000, height: 600)
+        let all = (true, true, true, true)
+        // Dragged inward: the sides stop at the image.
+        #expect(ExpandGeometry.resized(image, edges: all, to: CGPoint(x: 50, y: 40), image: image, screen: screen) == image)
+        // Dragged far out: the top-left stops at the screen's edge, on whole pixels.
+        let out = ExpandGeometry.resized(image, edges: (true, true, false, false), to: CGPoint(x: -900.4, y: -10.6),
+                                         image: image, screen: screen)
+        #expect(out == CGRect(x: -200, y: -11, width: 300, height: 91))
+        let right = ExpandGeometry.resized(image, edges: (false, false, true, false), to: CGPoint(x: 5000, y: 0),
+                                           image: image, screen: screen)
+        #expect(right.maxX == screen.maxX && right.minX == 0 && right.height == 80)
+    }
+
     @Test func cancelLiveLeavesNoTrace() {
         var model = EditorModel()
         let a = Annotation(kind: .text(origin: .zero, string: ""), color: red, size: .small)

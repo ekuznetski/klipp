@@ -183,7 +183,7 @@ final class CaptureController {
         source.area = area
         let cropMs = elapsedMs(since: tCrop)
         Log.capture.notice("captured \(cropped.width, privacy: .public)x\(cropped.height, privacy: .public) px scale=\(scale, privacy: .public) in \(elapsedMs(since: self.startedAt), privacy: .public) ms from \(source.app, privacy: .public); close=\(closeMs, privacy: .public) crop=\(cropMs, privacy: .public) ms")
-        CaptureOutput.shared.deliver(cropped, scale: scale, source: source)
+        CaptureOutput.shared.deliver(cropped, scale: scale, source: source, screen: (image, pixels))
     }
 
     /// `captured`: a selection was taken (not cancelled), so the editor may open for it.
@@ -282,7 +282,8 @@ final class CaptureController {
             let pixels = CaptureGeometry.pixelRect(forSelection: local, screenSize: screen.frame.size,
                                                    imageSize: CGSize(width: image.width, height: image.height))
             guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return }
-            CaptureOutput.shared.deliver(cropped, scale: CGFloat(image.width) / screen.frame.width, source: source)
+            CaptureOutput.shared.deliver(cropped, scale: CGFloat(image.width) / screen.frame.width, source: source,
+                                         screen: (image, pixels))
         }
     }
 

@@ -26,6 +26,11 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
     var onPin: (() -> Void)?
+    /// Expand: show more of the screen around the latest capture.
+    var onExpand: (() -> Void)?
+    private let expandButton = EditorToolbar.iconButton("arrow.up.left.and.arrow.down.right",
+                                                        "Expand: show more of the screen around the screenshot")
+    private var expanding = false
 
     private let undoButton = EditorToolbar.iconButton("arrow.uturn.backward", "Undo (Cmd+Z)")
     private let redoButton = EditorToolbar.iconButton("arrow.uturn.forward", "Redo (Shift+Cmd+Z)")
@@ -138,6 +143,8 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
 
         copyTextButton.target = self; copyTextButton.action = #selector(copyTextClicked)
         pinButton.target = self; pinButton.action = #selector(pinClicked)
+        expandButton.target = self; expandButton.action = #selector(expandClicked)
+        expandButton.isHidden = true
         let copy = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
         // The main action: the only accent-coloured control in the bar.
         copy.bezelColor = .controlAccentColor
@@ -153,7 +160,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
         let sizesDivider = Self.divider(), historyDivider = Self.divider()
         // Buttons sit directly in the row, so a narrow window detaches them one at a time, keeping
         // whatever still fits; the detached ones are listed under ».
-        row.setViews([tools, Self.divider(), colorGroup, sizesDivider, sizes, historyDivider,
+        row.setViews([tools, expandButton, Self.divider(), colorGroup, sizesDivider, sizes, historyDivider,
                       undoButton, redoButton, spacer, pinButton, copyTextButton, copy, overflowButton], in: .leading)
         row.spacing = 12
         for v in [undoButton, redoButton, pinButton] { row.setCustomSpacing(4, after: v) }
@@ -320,10 +327,19 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     private func showOptions() {
         let shown = tool == .select ? selection : nil
         let isArrow: Bool = if case .arrow? = shown?.kind { true } else { false }
-        penGroup.isHidden = tool != .pen
-        redact.isHidden = !(tool == .pixelate || shown?.redactMode != nil)
-        arrowStyle.isHidden = !(tool == .arrow || isArrow)
-        hint.stringValue = Self.toolList.first { $0.0 == tool }?.3 ?? ""
+        penGroup.isHidden = expanding || tool != .pen
+        redact.isHidden = expanding || !(tool == .pixelate || shown?.redactMode != nil)
+        arrowStyle.isHidden = expanding || !(tool == .arrow || isArrow)
+        hint.stringValue = expanding ? "Drag the edges out to show more of the screen · Return applies · Esc cancels"
+            : Self.toolList.first { $0.0 == tool }?.3 ?? ""
+    }
+
+    /// Expand shows only for the latest capture, whose screen frame is kept; lit while expanding.
+    func showExpand(available: Bool, active: Bool) {
+        expandButton.isHidden = !available
+        expanding = active
+        Self.setSelected(expandButton, active)
+        showOptions()
     }
 
     /// The arrow style new arrows get, kept between launches.
@@ -549,6 +565,7 @@ final class EditorToolbar: NSView, NSStackViewDelegate {
     }
     @objc private func copyClicked() { onCopy?() }
     @objc private func copyTextClicked() { onCopyText?() }
+    @objc private func expandClicked() { onExpand?() }
     @objc private func pinClicked() { onPin?() }
     @objc private func redactChanged() {
         let mode = RedactMode.allCases[redact.selectedSegment]

@@ -19,7 +19,10 @@ final class CaptureOutput {
 
     private init() { TemporaryExport.removeAll() }
 
-    func deliver(_ image: CGImage, scale: CGFloat, source: CaptureSource? = nil) {
+    /// `screen`: the whole display frame the capture was cut from and where in it, kept so the editor
+    /// can expand the capture later; nil when there is nothing around it (a full-screen capture).
+    func deliver(_ image: CGImage, scale: CGFloat, source: CaptureSource? = nil,
+                 screen: (frame: CGImage, area: CGRect)? = nil) {
         Log.clipboard.notice("deliver \(image.width, privacy: .public)x\(image.height, privacy: .public) autosave=\(CaptureSettings.autosave, privacy: .public) editorAfter=\(CaptureSettings.openEditorAfterCapture, privacy: .public)")
         let t0 = DispatchTime.now().uptimeNanoseconds
         generation += 1
@@ -27,6 +30,7 @@ final class CaptureOutput {
         let job = PNGJob(image: image, scale: scale)
         self.job = job
         latest = (image, scale, nil, gen)
+        if let screen { LastScreen.keep(screen.frame, area: screen.area, id: gen) } else { LastScreen.clear() }
         TemporaryExport.removeAll()
 
         let item = NSPasteboardItem()
@@ -66,12 +70,14 @@ final class CaptureOutput {
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let output = CaptureOutput.shared
                 guard output.generation == gen else { return }
-                // The crop shared the whole display frame's memory; keep only its own pixels.
-                output.latest?.image = own
+                // The crop shared the whole display frame's memory; keep only its own pixels (unless
+                // the editor already replaced it with an expanded one).
+                if output.latest?.image === image { output.latest?.image = own }
                 switch result {
                 case .success(let record):
                     Log.store.notice("saved \(record.name, privacy: .public) \(png.count, privacy: .public) bytes; encoded at +\(tEncoded, privacy: .public) save=\(saveMs, privacy: .public) on main at +\(elapsedMs(since: t0), privacy: .public) ms after deliver, \(MemoryUsage.summary, privacy: .public)")
                     output.latest?.record = record
+                    LastScreen.attach(record: record.name, to: gen)
                     EditorWindowController.shared.captureSaved(id: gen, as: record)
                     HistoryCleaner.run()
                 case .failure(let error):
@@ -81,6 +87,11 @@ final class CaptureOutput {
                 }
             } }
         }
+    }
+
+    /// The unsaved capture `id` was expanded in the editor: its original is now `image`.
+    func replaceLatest(_ image: CGImage, id: Int) {
+        if latest?.id == id { latest?.image = image }
     }
 
     /// A deleted capture must not be reopened as "latest".
@@ -158,7 +169,7 @@ final class PNGJob: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable 
     }
 
     /// Redraws a crop into its own buffer so it stops referencing the full display frame.
-    private static func copy(_ image: CGImage) -> CGImage? {
+    static func copy(_ image: CGImage) -> CGImage? {
         guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                   bytesPerRow: 0, space: space,

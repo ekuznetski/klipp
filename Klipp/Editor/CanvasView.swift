@@ -12,6 +12,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     var tool: Tool = .arrow {
         didSet {
+            if tool != oldValue { endExpand(apply: false) }
             if tool == .eyedropper, oldValue != .eyedropper { toolBeforeEyedropper = oldValue }
             if tool == .crop, oldValue != .crop { toolBeforeCrop = oldValue; cropOnEntry = model.crop }
             if (tool == .crop) != (oldValue == .crop) {
@@ -30,6 +31,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var onCropModeChange: ((Bool) -> Void)?
     /// What the view shows: the crop once applied, otherwise the whole canvas.
     var visibleFrameInContainer: CGRect {
+        if isExpanding, let screen = screenRect { return convert(screen, to: container) }
         if tool != .crop, let crop = model.crop { return convert(crop.standardized, to: container) }
         return canvasFrameInContainer
     }
@@ -61,6 +63,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case cropMove(last: CGPoint)
         /// `edges`: which sides follow the mouse (minX, minY, maxX, maxY), from the crop at mouse-down.
         case cropResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
+        /// A side or corner of the Expand frame, with the sides it moves.
+        case expandResize(from: CGRect, edges: (Bool, Bool, Bool, Bool))
         case handle(UUID, Handle, anchor: CGPoint)
         /// Turning `base` about `center`; `start` is the mouse's angle around it at mouse-down.
         case rotating(UUID, base: Annotation, center: CGPoint, start: CGFloat)
@@ -97,6 +101,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         imageLayer.contentsGravity = .resize
         imageLayer.magnificationFilter = .nearest
         background.layer?.addSublayer(imageLayer)
+        // The screen around the screenshot, under it, shown only while expanding.
+        screenLayer.contentsGravity = .resize
+        screenLayer.magnificationFilter = .nearest
+        screenLayer.isHidden = true
+        background.layer?.insertSublayer(screenLayer, below: imageLayer)
+        openedOriginal = original
         container.addSubview(background)
         container.addSubview(self)
         layoutCanvas()
@@ -162,6 +172,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         CATransaction.setDisableActions(true)
         imageLayer.frame = CGRect(x: -canvas.minX / s, y: (canvas.maxY - imageRect.height) / s,
                                   width: imageRect.width / s, height: imageRect.height / s)
+        if let screen = screenRect {
+            screenLayer.frame = CGRect(x: (screen.minX - canvas.minX) / s, y: (canvas.maxY - screen.maxY) / s,
+                                       width: screen.width / s, height: screen.height / s)
+        }
         CATransaction.commit()
         frame = container.bounds
         setBoundsSize(work.size)
@@ -219,6 +233,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         self.original = original
         renderer = AnnotationRenderer(scale: document.scale, imageSize: CGSize(width: original.width, height: original.height))
         model = EditorModel(shapes: document.shapes, crop: document.crop)
+        endExpand(apply: false)
+        openedOriginal = original
+        shownExpansion = nil
+        screenFrame = nil
+        screenLayer.contents = nil
+        screenArea = nil
         boundsCache.removeAll()
         edgeColor = nil
         canvasRect = .null
@@ -251,7 +271,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             renderer.drawTextBackground(editing, in: ctx)
         }
         ctx.restoreGState()
-        if let crop = model.crop?.standardized {
+        if let frame = expandRect, let screen = screenRect {
+            // Expand mode: the screen around the screenshot, dimmed outside the frame, with handles.
+            let path = CGMutablePath()
+            path.addRect(screen)
+            path.addRect(frame)
+            ctx.addPath(path)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.6).cgColor)
+            ctx.fillPath(using: .evenOdd)
+            drawFrame(frame, in: ctx)
+        } else if let crop = model.crop?.standardized {
             if tool == .crop {
                 // Crop mode: the whole image, outside the frame dimmed, with handles to adjust it.
                 let path = CGMutablePath()
@@ -260,16 +289,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 ctx.addPath(path)
                 ctx.setFillColor(NSColor.black.withAlphaComponent(0.6).cgColor)
                 ctx.fillPath(using: .evenOdd)
-                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
-                ctx.setLineWidth(pixelsPerScreenPoint)
-                ctx.stroke(crop)
-                for (point, _) in cropHandles(crop) {
-                    let r = CGRect(x: point.x - handleSize / 2, y: point.y - handleSize / 2, width: handleSize, height: handleSize)
-                    ctx.setFillColor(NSColor.white.cgColor)
-                    ctx.fill(r)
-                    ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.5).cgColor)
-                    ctx.stroke(r)
-                }
+                drawFrame(crop, in: ctx)
             } else {
                 // Applied: only the cropped part shows, rounded like the finished image.
                 let path = CGMutablePath()
@@ -295,6 +315,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// The editor's background around the image (the scroll view's colour).
     static let surroundColor = NSColor(white: 0.12, alpha: 1).cgColor
+
+    /// The outline and handles of the crop or Expand frame.
+    private func drawFrame(_ frame: CGRect, in ctx: CGContext) {
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+        ctx.setLineWidth(pixelsPerScreenPoint)
+        ctx.stroke(frame)
+        for (point, _) in cropHandles(frame) {
+            let r = CGRect(x: point.x - handleSize / 2, y: point.y - handleSize / 2, width: handleSize, height: handleSize)
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(r)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.5).cgColor)
+            ctx.stroke(r)
+        }
+    }
 
     /// Crop handles: corners, then the middle of each side, with the sides each one moves.
     private func cropHandles(_ r: CGRect) -> [(CGPoint, (Bool, Bool, Bool, Bool))] {
@@ -427,6 +461,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let hit = model.shape(at: p, renderer: renderer)
         Log.editor.info("mouseDown tool=\(self.tool.rawValue, privacy: .public) at=\(Int(p.x), privacy: .public),\(Int(p.y), privacy: .public) window=\(Int(event.locationInWindow.x), privacy: .public),\(Int(event.locationInWindow.y), privacy: .public) canvas=\(String(describing: self.canvasRect), privacy: .public) hit=\(hit.map { String(describing: $0.kind).prefix(40) } ?? "none", privacy: .public) selected=\(self.model.selection.count, privacy: .public)")
         if textEditor != nil { commitText(); return }
+        if let frame = expandRect {
+            if let h = cropHandles(frame).first(where: { hypot($0.0.x - p.x, $0.0.y - p.y) <= handleSize }) {
+                drag = .expandResize(from: frame, edges: h.1)
+            } else if event.clickCount == 2, frame.contains(p) {
+                endExpand(apply: true)  // a double-click inside applies, as in crop mode
+            }
+            return
+        }
         if tool == .eyedropper {
             if let c = RGBA.pixel(original, at: p) { onPickColor?(c) }
             return
@@ -587,6 +629,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             // Dragging past the opposite side flips the frame instead of collapsing it.
             model.previewCrop(CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0)))
             needsDisplay = true
+        case .expandResize(let from, let edges)?:
+            guard let screen = screenRect else { break }
+            expandRect = ExpandGeometry.resized(from, edges: edges, to: p, image: imageRect, screen: screen)
+            needsDisplay = true
         case .marquee(let start, let current, let base)?:
             setNeedsDisplay(Self.rect(start, current).insetBy(dx: -4 * pixelsPerScreenPoint, dy: -4 * pixelsPerScreenPoint))
             drag = .marquee(start: start, current: p, base: base)
@@ -650,6 +696,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         // No drag: a selection click, or a text click whose edit owns its own undo step.
         guard drag != nil else { return }
         defer { drag = nil }
+        if case .expandResize? = drag { return }
         holdTimer?.invalidate()
         holdTimer = nil
         penStraight = false
@@ -766,6 +813,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Keyboard and menu actions
 
     override func keyDown(with event: NSEvent) {
+        if isExpanding {
+            switch event.keyCode {
+            case 36, 76: endExpand(apply: true); return  // Return applies
+            case 53: endExpand(apply: false); return  // Esc cancels
+            default: break
+            }
+        }
         switch event.keyCode {
         case 8 where event.modifierFlags.contains(.control): copy(nil)  // Ctrl+C, same as Cmd+C
         case 36 where tool == .crop, 76 where tool == .crop:
@@ -816,8 +870,98 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if escapeToClose.press(at: event.timestamp, interval: NSEvent.doubleClickInterval) { onClose?() }
     }
 
-    @objc func undo(_ sender: Any?) { commitText(); model.undo(); needsDisplay = true; selectionChanged(); changed() }
-    @objc func redo(_ sender: Any?) { commitText(); model.redo(); needsDisplay = true; selectionChanged(); changed() }
+    @objc func undo(_ sender: Any?) { commitText(); endExpand(apply: false); model.undo(); showExpansion(); needsDisplay = true; selectionChanged(); changed() }
+    @objc func redo(_ sender: Any?) { commitText(); endExpand(apply: false); model.redo(); showExpansion(); needsDisplay = true; selectionChanged(); changed() }
+
+    // MARK: Expand
+
+    /// Where the original as opened lies in the latest capture's screen frame; nil when that frame is
+    /// not this capture's, and Expand is not offered.
+    var screenArea: CGRect?
+    /// The screen frame, decoded when Expand is first used on this capture.
+    private var screenFrame: CGImage?
+    var hasScreenFrame: Bool { screenFrame != nil }
+    /// The original as opened, shown again when an expansion is undone.
+    private var openedOriginal: CGImage?
+    /// The expansion the canvas shows now (the model's, once `showExpansion` caught up).
+    private var shownExpansion: CGRect?
+    /// The frame being dragged in Expand mode, in the image's pixels; nil outside the mode.
+    private(set) var expandRect: CGRect?
+    var isExpanding: Bool { expandRect != nil }
+    /// Expand mode entered (true) or left (false).
+    var onExpandModeChange: ((Bool) -> Void)?
+    /// The original was swapped for a larger or smaller cut of the screen (expanded, undone, redone).
+    var onImageChange: (() -> Void)?
+    private let screenLayer = CALayer()
+
+    /// Where the original on the canvas lies in the screen frame now.
+    var currentArea: CGRect? { model.expansion ?? screenArea }
+
+    /// The whole screen frame around the image, in the image's pixels.
+    private var screenRect: CGRect? {
+        guard let frame = screenFrame, let area = currentArea else { return nil }
+        return CGRect(x: -area.minX, y: -area.minY, width: CGFloat(frame.width), height: CGFloat(frame.height))
+    }
+
+    /// Shows the screen around the screenshot with a frame to drag outward. `frame`: the decoded
+    /// screen frame, needed the first time on this capture.
+    func beginExpand(frame: CGImage? = nil) {
+        guard screenArea != nil, !isExpanding, let frame = frame ?? screenFrame else { return }
+        commitText()
+        if tool == .crop { onToolKey?(toolBeforeCrop) }
+        screenFrame = frame
+        screenLayer.contents = frame
+        screenLayer.isHidden = false
+        background.layer?.masksToBounds = false
+        expandRect = imageRect
+        setSelection([])
+        canvasRect = .null
+        layoutCanvas()
+        onExpandModeChange?(true)
+    }
+
+    /// Leaves Expand mode; `apply` grows the screenshot to the frame as one undo step.
+    func endExpand(apply: Bool) {
+        guard let frame = expandRect else { return }
+        expandRect = nil
+        screenLayer.isHidden = true
+        background.layer?.masksToBounds = true
+        if apply, frame != imageRect, let area = currentArea {
+            model.expand(to: frame.offsetBy(dx: area.minX, dy: area.minY),
+                         shift: CGVector(dx: -frame.minX, dy: -frame.minY))
+            showExpansion()
+            selectionChanged()
+            changed()
+        }
+        needsDisplay = true
+        onExpandModeChange?(false)
+    }
+
+    /// Puts on the canvas the cut of the screen the model's expansion calls for, after an
+    /// expansion, an undo or a redo.
+    private func showExpansion() {
+        let want = model.expansion
+        guard want != shownExpansion else { return }
+        let image: CGImage
+        if let want {
+            // Its own pixels, so the canvas does not keep the whole frame alive through the cut.
+            guard let frame = screenFrame, let cut = frame.cropping(to: want), let own = PNGJob.copy(cut) else { return }
+            image = own
+        } else {
+            guard let opened = openedOriginal else { return }
+            image = opened
+        }
+        shownExpansion = want
+        original = image
+        renderer = AnnotationRenderer(scale: Double(renderer.scale), imageSize: CGSize(width: image.width, height: image.height))
+        boundsCache.removeAll()
+        edgeColor = nil
+        canvasRect = .null
+        imageLayer.contents = image
+        layoutCanvas()
+        needsDisplay = true
+        onImageChange?()
+    }
     @objc func delete(_ sender: Any?) { deleteSelection() }
     /// With shapes selected, Cmd+C copies the shapes (to paste into this or another screenshot);
     /// otherwise it copies the image with annotations.

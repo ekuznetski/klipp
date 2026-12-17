@@ -28,6 +28,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// Name of the capture open in the editor, so background cleanup never touches it.
     var openCaptureName: String? { record?.name }
     private var savedRevision = 0
+    /// The original as last written (or as opened): an expanded one is written again on save.
+    private var savedOriginal: CGImage?
     private var saveWork: DispatchWorkItem?
     /// All writes go through one serial queue, so an older save can never land after a newer one.
     private let saveQueue = DispatchQueue(label: "klipp.editor.save", qos: .utility)
@@ -136,11 +138,42 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
     /// Whether an editor window is open (also when minimized), so a new capture should go into it.
     var isOpen: Bool { window != nil }
 
+    /// Offers Expand when the open capture is the latest one, whose screen frame is kept. A capture
+    /// already expanded keeps its place in the frame, so undoing still lines up.
+    private func updateExpandable() {
+        guard let canvas else { return }
+        let area = LastScreen.area(record: record?.name, capture: unsavedID)
+        if canvas.model.expansion == nil || area == nil { canvas.screenArea = area }
+        if area == nil, canvas.isExpanding { canvas.endExpand(apply: false) }
+        toolbar?.showExpand(available: area != nil, active: canvas.isExpanding)
+    }
+
+    /// The Expand button: enters Expand mode, decoding the screen frame the first time; pressed
+    /// again while expanding, it applies.
+    private func expand() {
+        guard let canvas else { return }
+        if canvas.isExpanding { canvas.endExpand(apply: true); return }
+        guard canvas.screenArea != nil else { return }
+        if canvas.hasScreenFrame { canvas.beginExpand(); return }
+        let generation = openGeneration
+        LastScreen.load { [weak self] frame in
+            guard let self, self.openGeneration == generation, let frame else { return }
+            self.canvas?.beginExpand(frame: frame)
+        }
+    }
+
     /// Finishes text editing and saves whatever is open before something else replaces it.
     private func leaveCurrent() {
         guard let canvas else { return }
         canvas.commitText()
-        if record == nil, canvas.original.width > 1, let id = unsavedID { unsaved = (id, canvas.document) }
+        if record == nil, canvas.original.width > 1, let id = unsavedID {
+            unsaved = (id, canvas.document)
+            // An expanded unsaved capture reopens expanded, its shapes matching it.
+            if canvas.original !== savedOriginal {
+                CaptureOutput.shared.replaceLatest(canvas.original, id: id)
+                savedOriginal = canvas.original
+            }
+        }
         flushSave()
     }
 
@@ -160,6 +193,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         // carry it off.
         (scrollView as? ZoomingScrollView)?.stopMotion()
         canvas.load(original: original, document: document)
+        savedOriginal = original
+        updateExpandable()
         savedRevision = canvas.model.revision
         toolbar?.setHistory(canUndo: false, canRedo: false)
         window?.contentView?.layoutSubtreeIfNeeded()
@@ -201,6 +236,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         record = saved
         unsavedID = nil
         unsaved = nil
+        updateExpandable()
         savedRevision = -1
         flushSave()
         history?.select(saved)
@@ -312,6 +348,18 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         toolbar.onCopy = { [weak self] in self?.copyFlattened() }
         toolbar.onCopyText = { [weak self] in self?.copyText(nil) }
         toolbar.onPin = { [weak self] in self?.pinOnTop(nil) }
+        toolbar.onExpand = { [weak self] in self?.expand() }
+        canvas.onExpandModeChange = { [weak self] active in
+            guard let self, let canvas = self.canvas else { return }
+            self.toolbar?.showExpand(available: canvas.screenArea != nil, active: active)
+            self.fit(animated: true)
+        }
+        canvas.onImageChange = { [weak self] in
+            guard let self, let canvas = self.canvas else { return }
+            if let area = canvas.currentArea { LastScreen.setArea(area, record: self.record?.name, capture: self.unsavedID) }
+            self.fit(animated: true)
+        }
+        LastScreen.onChange = { [weak self] in self?.updateExpandable() }
         toolbar.onStitchGap = { [weak self] gap in self?.regap(gap) }
         toolbar.onUndo = { [weak canvas] in canvas?.undo(nil) }
         toolbar.onRedo = { [weak canvas] in canvas?.redo(nil) }
@@ -512,9 +560,18 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
         let revision = canvas.model.revision
         savedRevision = revision
         let document = canvas.document, original = canvas.original, renderer = canvas.renderer
+        // Expanded (or the expansion undone): the original on disk must match the shapes again.
+        let newOriginal = original !== savedOriginal ? original : nil
         saveQueue.async {
             let start = DispatchTime.now().uptimeNanoseconds
             do {
+                if let newOriginal {
+                    try PNGJob.encode(newOriginal, scale: CGFloat(document.scale)).write(to: record.originalURL, options: .atomic)
+                    DispatchQueue.main.async { MainActor.assumeIsolated {
+                        let editor = EditorWindowController.shared
+                        if editor.record?.name == record.name { editor.savedOriginal = newOriginal }
+                    } }
+                }
                 // Deleted outside Klipp (Finder, Trash) while still open here and edited since: the
                 // edits are the user's work, so the screenshot comes back instead of losing them.
                 // Klipp's own Delete closes the screenshot first, so it never reaches this.
@@ -583,6 +640,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 let editor = EditorWindowController.shared
                 editor.history?.reload()
+                LastScreen.attach(record: saved.name, to: id)
                 guard editor.canvas != nil, editor.unsavedID == id else {
                     // Closed or replaced meanwhile: the capture is on disk, so it is no longer unsaved.
                     if editor.unsaved?.id == id { editor.unsaved = nil }
@@ -592,6 +650,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSMenuItemValida
                 editor.unsavedID = nil
                 editor.unsaved = nil
                 editor.savedRevision = revision
+                editor.savedOriginal = original
+                editor.updateExpandable()
                 // Edits made while the write ran are saved on top of it.
                 editor.flushSave()
                 editor.history?.select(saved)

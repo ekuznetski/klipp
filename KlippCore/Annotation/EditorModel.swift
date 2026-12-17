@@ -4,12 +4,15 @@ import Foundation
 /// Editing state for one screenshot: shapes, selection, undo and redo. Every finished edit is one
 /// undo step; live changes during a drag are applied with `preview` and committed once at the end.
 public struct EditorModel: Sendable {
-    struct State: Equatable, Sendable { var shapes: [Annotation]; var crop: CGRect? }
+    struct State: Equatable, Sendable { var shapes: [Annotation]; var crop: CGRect?; var expansion: CGRect? = nil }
 
     private var state: State { didSet { if state != oldValue { revision += 1 } } }
     public var shapes: [Annotation] { state.shapes }
     /// Visible part of the screenshot; part of the undo history like the shapes.
     public var crop: CGRect? { state.crop }
+    /// Where the screenshot now lies in the screen frame it was cut from, once expanded in this
+    /// session; nil shows it as opened. Part of the undo history, so an expansion undoes in one step.
+    public var expansion: CGRect? { state.expansion }
     /// Changes whenever the shapes change (not on selection): the editor saves only when it moved.
     public private(set) var revision = 0
     /// Selected shapes; several with the select tool (marquee or Shift-click).
@@ -43,6 +46,18 @@ public struct EditorModel: Sendable {
         endLive()
         var next = state
         next.crop = crop
+        apply(next)
+    }
+
+    /// Expands the screenshot to `area` of its screen frame as one undo step. The shapes move with
+    /// the pixels under them by `shift` (the old top-left in the new image); the crop goes, so the
+    /// whole expanded image shows.
+    public mutating func expand(to area: CGRect, shift: CGVector) {
+        endLive()
+        var next = state
+        next.shapes = next.shapes.map { $0.moved(by: shift) }
+        next.crop = nil
+        next.expansion = area
         apply(next)
     }
 
