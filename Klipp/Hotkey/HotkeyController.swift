@@ -4,8 +4,9 @@ import KlippCore
 import Observation
 import OSLog
 
-/// Owns the global shortcuts (area capture, full-screen capture): the event tap when Accessibility is
-/// granted, Carbon registrations until then.
+/// Owns the global shortcuts (area capture, full-screen capture): Carbon registrations always, and the
+/// event tap on top when Accessibility is granted. The tap sees a press first and swallows it; while
+/// another app holds Secure Input macOS hands the tap no keys at all, and the Carbon registration fires.
 @MainActor @Observable
 final class HotkeyController {
     static let shared = HotkeyController()
@@ -59,7 +60,9 @@ final class HotkeyController {
         hotkeys[action] = new
         store.save(new, for: action)
         switch mode {
-        case .eventTap: tap.setHotkeys(hotkeys)
+        case .eventTap:
+            tap.setHotkeys(hotkeys)
+            if !isRecording { registerCarbon() }
         case .carbon: if !isRecording { registerCarbon() }
         case .stopped: break
         }
@@ -85,7 +88,8 @@ final class HotkeyController {
             let ms = { (t: TimeInterval) in Int((t * 1000).rounded()) }
             timing = " keyToTap=\(ms(tappedAt - pressedAt))ms tapToMain=\(ms(machSeconds(mach_absolute_time()) - tappedAt))ms"
         }
-        log.notice("hotkey fired action=\(action.rawValue, privacy: .public) mode=\(String(describing: self.mode), privacy: .public)\(timing, privacy: .public)")
+        let via = pressedAt == nil ? "carbon" : "tap"
+        log.notice("hotkey fired action=\(action.rawValue, privacy: .public) via=\(via, privacy: .public) mode=\(String(describing: self.mode), privacy: .public)\(timing, privacy: .public)")
         onFire?(action)
     }
 
@@ -93,11 +97,10 @@ final class HotkeyController {
         let trusted = AXIsProcessTrusted()
         if !trusted { tapFailedWhileTrusted = false }
         if trusted, !tapFailedWhileTrusted, tap.start(hotkeys: hotkeys) {
-            unregisterCarbon()
             mode = .eventTap
             log.notice("event tap active hotkeys=\(self.hotkeys.map { "\($0.key.rawValue)=\($0.value.displayString)" }.sorted().joined(separator: ","), privacy: .public)")
             AccessibilityExplanationWindow.shared.close()
-            if isRecording { attachRecorder() }
+            if isRecording { attachRecorder() } else { registerCarbon() }
             startPolling()
             return
         }
@@ -158,7 +161,7 @@ final class HotkeyController {
         detachRecorder()
         recording = nil
         recordCallback = nil
-        if mode == .carbon { registerCarbon() }
+        if mode != .stopped { registerCarbon() }
     }
 
     /// With the tap running, key presses are taken from it so even combos the system reserves can be recorded.
